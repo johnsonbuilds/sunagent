@@ -593,3 +593,83 @@ Step 1、2 与 Step 3 相互独立：
 | `ModelEntry` 字段 | +2（`context_window` / `max_output`） |
 | 测试 | +5 个类（无删除） |
 | harness 里的魔数 | 7 处 `context_budget: 60000` 消失，仅 `terminal-v1.yaml` 1 处保留并加注释 |
+
+---
+
+## 8. 摘要器 thinking 与思考强度（2026-11 补充）
+
+> 本节是**追加方案**，与 §2.4「摘要保持增量」不冲突：增量决定「读哪段」，
+> 本节决定「读到的 thinking 要不要发、摘要器自己要不要思考」。仍未改代码。
+
+### 8.1 两处改动
+
+| # | 改动 | 位置 | 现状 → 目标 |
+|---|---|---|---|
+| 1 | 摘要器回放 thinking | `providers/factory.py:24` `_cached_summarizer` | `echo_reasoning=False` → `True` |
+| 2 | 摘要器思考强度 | `harness/schema.py:145` `DEFAULT_SUMMARY_REASONING_EFFORT` | `"none"` → `"low"` |
+
+改动 1 的效果：`_generate_summary` 把 segment 交给 `model.chat()` 后，
+`_project_messages_for_wire(messages, echo=True)` **不再** `pop("reasoning_content")`
+（`providers/llm.py:262-273`），主循环 assistant 的 thinking 作为摘要器输入保留；
+纯 thinking 轮次也不会再被替换成 `"(reasoning omitted)"`。
+
+改动 2 的效果：`_generate_summary` 把 `reasoning_effort="low"` 放进
+`request_kwargs`（`summary.py:207-210`），provider 的 `chat()` 用
+`kwargs.setdefault("reasoning_effort", ...)` 不会覆盖它（`providers/llm.py:335-337`），
+所以摘要器自己以 low 强度思考。
+
+### 8.2 参数怎么传（已实测 OpenRouter + DeepSeek 官方端点）
+
+实测脚本：`.scripts/0106.py`（DeepSeek 直连）、`.scripts/0107.py`（OpenRouter 直连）、
+`.scripts/0109.py` / `.scripts/0112.py`（走 `OpenAICompatibleLLM.chat` 全链路）。
+
+| 端点 | 模型 | 传参 | 结果 |
+|---|---|---|---|
+| DeepSeek 官方 `https://api.deepseek.com` | `deepseek-flash` | `reasoning_effort: "low"` | 200，`reasoning_content` 非空，`completion_tokens_details.reasoning_tokens=60` |
+| DeepSeek 官方 | `deepseek-flash` | `reasoning_effort: "none"` | 200，`reasoning_content=""`，`reasoning_tokens=None`（确认 none 是真正的关闭） |
+| OpenRouter `https://openrouter.ai/api/v1` | `deepseek/deepseek-v4.1-flash-1017` | `reasoning_effort: "low"` | 200，返回 `reasoning` 字段（非 `reasoning_content`），`reasoning_tokens=52` |
+| OpenRouter | 同上 | `reasoning: {"effort": "low"}` | 200，同样生效（OpenRouter 原生写法，二选一即可） |
+| 两端 | 同上 | 输入 assistant 消息带 `reasoning_content` + `tool_calls` | 200 接受，不报 400 |
+
+结论：
+
+- **统一用顶层 `reasoning_effort: "low"` 即可**，DeepSeek 与 OpenRouter 都接受；
+  不需要为 OpenRouter 单独拼 `reasoning: {effort: ...}`。
+- 响应字段名不统一：DeepSeek 是 `reasoning_content`，OpenRouter 是 `reasoning`。
+  `providers/llm.py:108-116` 的 `_reasoning_text` 已同时读两者（还有
+  `reasoning_details`），所以 `_SummaryCall.reasoning_chars` 在两端都能拿到值。
+- 输入回放 `reasoning_content` 两端都接受，改动 1 不会引入 400。
+
+### 8.3 上面说的「口径不一致」是否顺带修了
+
+**没有完全修，只修了一半。**
+
+`summarize_history` 里 `count = echo_reasoning`（`summary.py:286`）取的是
+**主模型**的回放策略（`ViewBudget.echo_reasoning` ← `resolve_echo_reasoning(self.llm)`，
+`agent/loop.py:104`），而 `full_input_chars = total_chars(summarizer_input, count)`
+（`summary.py:352`）用它来算摘要输入字符数。
+
+- 改动前：摘要器 `echo=False`，`count` 却按主模型（echo 家族=True）算 → **高估**。
+- 改动后：摘要器 `echo=True`，若主模型也是 echo 家族（默认同模型）→ `count=True`
+  → 与摘要器一致，**这一半修好了**。
+- 但若主模型是 OpenAI 这类不回放的端点（`echo=False`），摘要器仍是 `echo=True`
+  → 摘要器输入含 reasoning，`count=False` → **少算**。
+
+所以彻底修法不是靠这两处改动，而是把 `count` 改成**摘要器自己的**回放策略
+（`summarizer.echo_reasoning`，或 `summarize_history` 新增一个
+`summarizer_echo_reasoning` 参数），而不是复用主模型的 `echo_reasoning`。
+建议与 §8.1 一起做，否则「主模型 OpenAI + 摘要器 deepseek」的组合会漏算。
+
+### 8.4 连带影响（实施时同步改）
+
+- `tests/agent/test_context_gates.py:1097-1099`
+  `test_summary_reasoning_effort_defaults_to_none` 断言 `"none"`，需改为 `"low"`；
+  `:1101-1104` 的「absent key keeps default」同理。
+- `tests/agent/test_context.py:503-510` `test_summary_reasoning_effort_defaults_to_none`
+  同样断言 `"none"`，需同步。
+- `providers/factory.py:22-23` 的注释「reasoning-effort "none" call ... pin it off」
+  与改动 1 矛盾，需改写为「摘要器以 low 强度思考，且需要主循环的 thinking 作为输入」。
+- `_validate_summary`（`summary.py:231-247`）只按 `content` 字符数校验
+  `summary_max_tokens * 6`，不检查 `finish_reason`；摘要器开 low 思考后
+  thinking 与正文共用 `max_tokens=4096`，被截断的摘要仍可能通过校验。
+  建议同时补 `finish_reason == "length"` 的拒绝（独立小改动，可后置）。
