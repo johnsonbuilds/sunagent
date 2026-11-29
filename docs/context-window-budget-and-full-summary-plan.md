@@ -374,7 +374,7 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
    `resolve_context_window`，加进 `__all__`。
 5. `model.json`：给 `main` 补 `context_window: 1000000`、`max_output: 128000`。
 
-验证：`pytest tests/test_model_catalog.py`；新增用例见 §4。
+验证：`pytest tests/test_model_catalog.py`。
 
 ### Step 2 — 预算由窗口推导
 
@@ -400,7 +400,7 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
    当前 view 并打 `context.compaction.stalled` 事件（字段：`size`、`limit`、
    `previous_size`）。约 10 行，无新基因。
 
-验证：新增 `ContextWindowBudgetTests`（§4）；`pytest tests/agent/test_context_gates.py -k ViewBudget`。
+验证：`pytest tests/agent/test_context_gates.py -k ViewBudget`。
 
 ### Step 3 — 摘要机制：只做两处零风险简化（**不删增量**）
 
@@ -448,101 +448,30 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
 
 ---
 
-## 4. 测试改动清单
+## 4. 待观测点
 
-`tests/agent/test_context_gates.py`（1178 行）：
+结论已在 §2 推导过，不再重复验证。落地后只需盯这几个 trace 指标：
 
-| 类 | 行 | 处置 |
-|---|---|---|
-| `ViewSizeTests` | 103 | 保留 |
-| `ViewBudgetTests` | 133 | 改：`for_context` 新增窗口参数 |
-| `UserPreservationTests` | 170 | 保留 |
-| `IncrementalSummaryTests` | 273 | 保留（增量机制不变） |
-| `HardGateRecoveryTests` | 319 | 保留 |
-| `TurnHistoryAnchorTests` | 396 | 保留（`_summary_boundary` 不变） |
-| `RetrievalExemptionTests` | 417 | 保留 |
-| `PromptForwardingTests` | 475 | 保留 |
-| `SummaryCoverageTests` | 485 | 保留（`coverage_boundary` 不变） |
-| `StreamUsageTests` | 522 | 保留 |
-| `OverflowClassifierTests` | 542 | 保留 |
-| `AnchorLifecycleTests` | 562 | 保留 |
-| `ForceBudgetTests` | 610 | 保留 |
-| `SummarizerObservabilityTests` | 628 | 改：事件字段加 `budget_source` / `window_declared`（`boundary` 保留） |
-| `BoundaryChaseTests` | 840 | 保留（增量机制不变） |
-| `CrossTurnSummaryTests` | 918 | 保留（跨轮持久化不变） |
-| `ContextWindowHardGateLoopTests` | 1018 | 保留（缺省 1M 落到小窗口时靠它兜底） |
-| `TB4HarnessTests` | 1071 | 改：`context_budget` 默认变 None |
-| `SummarizerOutputBudgetTests` | 1133 | 保留 |
+| 观测点 | 事件 / 字段 | 期望 | 不达标时看哪里 |
+|---|---|---|---|
+| 压缩频次 | `context.llm_summary.yield` 计数 | 同批 terminal-bench 任务从 3~18 次降到 0~1 次 | 仍偏高 → `CONTEXT_COMPACT_RATIO` 取值偏保守（§2.3） |
+| 摘要合规率 | `context.llm_summary.invalid` / `yield` | < 5%（现状 trial-2 是 34/40 静默回退） | cap 150k 已是兜底（§2.6）；若仍高，再把 attempt 1 也改成先折叠 |
+| 摘要输入规模 | `summarizer_input_chars` / `summarizer_input_chars_capped` | 前者恒 ≤ `L` 换算值，不随任务时长增长 | 若增长 → `boundary` 没推进，查跨轮快照的 `summary_boundary` |
+| 输入被折叠率 | `input_capped` | 偶发 | 成为常态 → 考虑「segment 超 cap 时先折叠再发 attempt 1」 |
+| 摘要被截断 | attempt 1 的 `finish_reason == "length"` | 0（需先按 §5.4 补校验，当前 `_validate_summary` 不看它） | 说明 150k 输入仍撑爆 4096 输出，需降 cap（§2.6） |
+| 缺省窗口告警 | `window_declared=false` | 生产 harness 上为 0 | 给对应模型补 `model.json` 的 `context_window` |
+| 压缩停滞 | `context.compaction.stalled` | 0（610k 下余量 ~560k） | 出现即说明该 harness 的 `leading`/`tail` 自身超阈值，交 400 硬门 |
 
-新增：
-
-- `ContextWindowBudgetTests`：`(1M,128k)→610_400`、`(128k,16k)→78_400`、
-  显式 `context_budget` 覆盖生效且优先于公式、`max_output >= context_window` 被拒。
-- `SummarizerCapTests`：`cap_chars = min(150_000, budget_chars)`；1M 下取 150k，
-  小窗口下取 `budget_chars`。
-- `ModelCatalogContextWindowTests`（`tests/test_model_catalog.py`）：
-  缺省为 `None`、正整数校验、`max_output >= context_window` 被拒、
-  `test_unknown_keys_are_rejected`（`:115`）的 `allowed` 集合同步。
-- `ResolveContextWindowTests`：有属性→`declared=True`；无属性→`(1M,128k,False)`。
-- `CompactionStalledTests`（§2.9）：`leading` 本身超阈值时，第二次 `refresh_view`
-  不再调用 summarizer（`llm.calls` 保持 1），且发出 `context.compaction.stalled`。
-
-`tests/webui/test_turn_context.py`：无 `summary_boundary` 断言（已 grep），Step 3 后跑一遍即可。
+以上都从单次 run 的 trace 就能读到，不需要专门跑对照实验。
 
 ---
 
-## 5. 风险与验证
-
-| 风险 | 影响 | 缓解 |
-|---|---|---|
-| **大输入产出不合规摘要** | TB-2.1 实测 p50 177k / max 548k chars 输入开始返回空/跑格式 snapshot。增量下 segment 恒 ≤ `L`，但 610k 阈值下 segment 可达 ~590k tokens（≈2.4M chars），是经验上界的 16 倍 → 重试路径可能变成常态（多一次 LLM 调用，且覆盖度掉到 150k） | cap 保持 150k（§2.6，不随窗口放大，因为它是模型质量上界）；**上线前必须实测**：跑 3~5 个长任务，统计 `context.llm_summary.invalid` 与 `input_capped` 事件率；若 `input_capped` 成为常态，再考虑「segment 超 cap 时先折叠再发 attempt 1」 |
-| 缺省 1M 落到小窗口端点 | 首次请求 400 | `shrink_view(0.7)` 硬门（`turn_history.py:208`）+ `ContextWindowHardGateLoopTests` 覆盖；`window_declared=False` 在 trace 里可见 |
-| 摘要成本 | 每次压缩 ~590k 输入（增量，非全量） | 压缩次数从 3~18 降到 0~1，总成本下降；缓存 miss 但只影响 summarizer 一次调用 |
-| `_view_size` 无 anchor 时按 4 c/t 估算 | 610k 预算下误差可达 ±300k tokens | 硬门兜底；anchor 在首次响应后即校准 |
-| **压缩后仍超阈值 → 反复压缩** | 今天就有（无任何防抖，§2.9）；610k 下余量 ~560k，概率远低于 60k | `context.compaction.stalled` 保险（Step 2 第 7 项）；`leading`/`tail` 本身超阈值时停手，交 400 硬门 |
-
-**上线前必做的实测**（Step 3 完成后、Step 5 之前）：
-
-1. 单任务压缩次数：对比 60k 与 610k 在 `terminal-bench` 同一批任务上的
-   `context.llm_summary.yield` 计数，确认从 3~18 次降到 0~1 次。
-2. 摘要合规率：`context.llm_summary.invalid` / `yield` 比值，目标 < 5%
-   （现状 trial-2 是 34/40 静默回退，见 `e9c7af5`）。
-3. 摘要输入规模：`context.llm_summary.yield` 的 `input_chars` 应恒 ≤ `L` 换算值，
-   不随任务时长增长（验证增量有界性）。
-
----
-
-## 6. 回滚
-
-Step 1、2 与 Step 3 相互独立：
-
-- 只回滚 Step 3（恢复摘要原状）：`git revert` 一个提交即可。
-- 只回滚 Step 2（恢复固定预算）：把 `ContextGenome.context_budget` 默认值改回
-  `60_000` 并删掉 `CONTEXT_COMPACT_RATIO` 分支即可——`context_budget` 的显式
-  覆盖语义保证这条路径始终可用，不需要动 harness。
-
----
-
-## 7. 预期净变化
-
-| 项 | 变化 |
-|---|---|
-| `agent/context/` + `turn_history.py` | 约 −40 行（addendum 分支、novel 分支） |
-| `Conversation` 字段 | 不变 |
-| `ContextGenome` 基因 | +0；`context_budget` 默认改 `None` 并弃用（保留为逃生舱） |
-| 新增策略常量 | +1（`CONTEXT_COMPACT_RATIO = 0.7`，`schema.py` 一处） |
-| `ModelEntry` 字段 | +2（`context_window` / `max_output`） |
-| 测试 | +5 个类（无删除） |
-| harness 里的魔数 | 7 处 `context_budget: 60000` 消失，仅 `terminal-v1.yaml` 1 处保留并加注释 |
-
----
-
-## 8. 摘要器 thinking 与思考强度（2026-11 补充）
+## 5. 摘要器 thinking 与思考强度（2026-11 补充）
 
 > 本节是**追加方案**，与 §2.4「摘要保持增量」不冲突：增量决定「读哪段」，
 > 本节决定「读到的 thinking 要不要发、摘要器自己要不要思考」。仍未改代码。
 
-### 8.1 两处改动
+### 5.1 两处改动
 
 | # | 改动 | 位置 | 现状 → 目标 |
 |---|---|---|---|
@@ -559,7 +488,7 @@ Step 1、2 与 Step 3 相互独立：
 `kwargs.setdefault("reasoning_effort", ...)` 不会覆盖它（`providers/llm.py:335-337`），
 所以摘要器自己以 low 强度思考。
 
-### 8.2 参数怎么传（已实测 OpenRouter + DeepSeek 官方端点）
+### 5.2 参数怎么传（已实测 OpenRouter + DeepSeek 官方端点）
 
 实测脚本：`.scripts/0106.py`（DeepSeek 直连）、`.scripts/0107.py`（OpenRouter 直连）、
 `.scripts/0109.py` / `.scripts/0112.py`（走 `OpenAICompatibleLLM.chat` 全链路）。
@@ -581,7 +510,7 @@ Step 1、2 与 Step 3 相互独立：
   `reasoning_details`），所以 `_SummaryCall.reasoning_chars` 在两端都能拿到值。
 - 输入回放 `reasoning_content` 两端都接受，改动 1 不会引入 400。
 
-### 8.3 上面说的「口径不一致」是否顺带修了
+### 5.3 上面说的「口径不一致」是否顺带修了
 
 **没有完全修，只修了一半。**
 
@@ -599,9 +528,9 @@ Step 1、2 与 Step 3 相互独立：
 所以彻底修法不是靠这两处改动，而是把 `count` 改成**摘要器自己的**回放策略
 （`summarizer.echo_reasoning`，或 `summarize_history` 新增一个
 `summarizer_echo_reasoning` 参数），而不是复用主模型的 `echo_reasoning`。
-建议与 §8.1 一起做，否则「主模型 OpenAI + 摘要器 deepseek」的组合会漏算。
+建议与 §5.1 一起做，否则「主模型 OpenAI + 摘要器 deepseek」的组合会漏算。
 
-### 8.4 连带影响（实施时同步改）
+### 5.4 连带影响（实施时同步改）
 
 - `tests/agent/test_context_gates.py:1097-1099`
   `test_summary_reasoning_effort_defaults_to_none` 断言 `"none"`，需改为 `"low"`；
