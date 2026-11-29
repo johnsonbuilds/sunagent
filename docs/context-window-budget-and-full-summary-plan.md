@@ -3,7 +3,7 @@
 > 状态：待实施（本文只描述方案，未改代码）
 > 已按讨论修订：阈值 610k 确认；`context_budget` 弃用（单一真相源 = `model.json`
 > 的 `context_window`）；摘要输入上限不引入比例系数，保持 150k + 窗口上界钳制。
-> 新增 §2.7（opencode 参考实现）、§2.8（视图生命周期）、§2.9（防抖现状确认）。
+> 新增 §2.7（明确不做的两项）、§2.8（视图生命周期）、§2.9（防抖现状确认）。
 > **§2.4 已推翻初稿结论**：摘要**保持增量**，不改回全量——全量在第 2 次压缩就
 > 超窗（§2.4.1 有推导）。本方案的价值集中在预算改造，不在摘要重写。
 > 前置结论：`deepseekv4.1-flash` 实际上下文窗口为 **1M tokens**，
@@ -131,6 +131,10 @@ limit  = context_budget if context_budget is not None      # 弃用的显式覆�
 超窗。1M 场景下 700k 与 610k 都安全，但公式必须对小窗口也成立，否则「默认 1M」
 一旦落到小模型上就是错的。
 
+**0.7 是刻意的保守值**：它让触发点落在 ≈61% 窗口（1M/128k 下 610_400）。保守的
+原因是 `_view_size` 没有 tokenizer，只能靠 provider 回传的 anchor 外推，误差远大于
+真实 tokenizer；不要为了「压得更满」把它调到 0.85 以上。
+
 **`context_budget` 弃用（保留为逃生舱）**：单一真相源是 `model.json` 的
 `context_window`；`context_budget` 不再是「默认值」，只在显式设置时覆盖推导结果：
 
@@ -202,9 +206,10 @@ provider 直接 400。而 `summarize_history` 的异常处理是
 含 `previous_summary`（每次都变）。**要缓存就得读全量，读全量就无界。**
 这是硬约束，不是实现缺陷。
 
-opencode 之所以能两者兼得，是因为它的 checkpoint 是**持久化会话结构**——原文
-被摘要替换掉了，所以「全量」指的是「当前视图全量」，天然有界。sunagent 的
-`conversation.messages` 保留原文，所以「全量」= 无界。**架构不同，不能照搬。**
+要让「全量」也有界，只有一条路：让摘要结果**替换掉原文**（持久化 checkpoint，
+`conversation.messages` 不再保留原文），那样「全量」= 当前视图全量，天然有界。
+那是架构级改动，不在本次范围。本方案不动 `conversation.messages` 的原文语义，
+所以「全量」= 无界，**只能读增量，缓存 miss 只能接受**。
 
 #### 2.4.5 结论：保留增量，只做三处简化
 
@@ -285,69 +290,14 @@ cap_chars = min(DEFAULT_SUMMARIZER_INPUT_CAP_CHARS, budget_chars)
 
 不新增基因、不新增比例参数。
 
-### 2.7 参考实现：opencode 怎么限制摘要输入（`/root/opencode-src`）
+### 2.7 明确不做的两项
 
-`packages/core/src/session/compaction.ts` 有完整的一套，**全部由窗口推导，没有一个
-固定 chars 常量**。可借鉴的六层：
+两条替代做法在讨论中否决过，记下来避免实施时重新引入：
 
-| 机制 | 位置 | 做法 |
-|---|---|---|
-| 触发天花板 | `calculateCeiling`（`:1163`） | `window - max(floor(15% × window), 16_000)`（`RESERVE_SHARE=0.15`、`RESERVE_MIN=16_000`，16k 仅在 `window >= 32_000` 时生效）；注释说明余量用来「吸收一次大跳变，让整段对话原样发出并复用缓存」 |
-| 摘要请求上限 | `summaryRoom`（`:1177`） | `inputWindow - min(16_000, output)`，即给摘要输出至少留 16k；**没有固定 chars 上限** |
-| 输入超限时降级 | `flattenAndDropOldest`（`:654`） | 按 `TRANSCRIPT_LEVELS = [0, OUTPUTS_CLIPPED, OUTPUTS_REMOVED, USER_ONLY, OMITTED]` **逐级、从最老开始**缩短；所有 exchange 都到某一级后才整体丢弃；最新 exchange 永不丢 |
-| verbatim 尾巴 | `splitConversation(messages, keep)`（`:1014`） | `keep: 15_000` **tokens**（不是轮数），且起点对齐到 user 消息，保证 tool_call/result 不拆开 |
-| 溢出重试 | `SHRINK_STEPS = [0.85, 0.7, 0.5, 0.35]`（`:127`） | 每次「too long」后按首次被拒尺寸的比例重试 |
-| 未知窗口 | `UNKNOWN_WINDOW = 200_000`（`:137`） | 模型没声明窗口时的假设值（比 sunagent 拟用的 1M 保守得多） |
-| 摘要输出下限 | `SUMMARY_OUTPUT_FLOOR = 32_000`（`:139`） | 摘要至少给 32k 输出空间 |
-
-**最值得抄的一条**（`:455-470` 注释原文）：
-
-> The model is sent the whole conversation, including the tail kept beside the summary,
-> then the summary prompt. **Keeping the normal request's prefix intact lets the summary
-> reuse its prompt cache:**
-> `[system][S1 + "E9 E10"][E11 … E18][E19][prompt]`
-
-这直接印证了缓存论证。而且它揭示了关键一点：**opencode 的摘要输入是
-「整个当前对话」，不是 delta**。注释里的演进是
-
-```
-first:  [E1 … E8][E9 E10]                →  [S1 + "E9 E10"]
-again:  [S1 + "E9 E10"][E11 … E18][E19]  →  [S2 + "E19"]   S2 covers the whole current conversation
-```
-
-第二次摘要的输入是 `S1 + E9…E19` 全部，不是 `E11…E19` 的增量。`S1` 作为一条普通
-user 消息留在**对话里的自然位置**，所以前缀 `[system][S1…][E11…]` 与主请求完全
-一致 → 缓存命中。
-
-**但 opencode 的「全量」是有界的**：它的 checkpoint 是持久化会话结构，原文已被
-`S1` 替换掉，所以「全量」= 当前视图全量，大小恒 ≤ 窗口。sunagent 的
-`conversation.messages` 保留原文，所以「全量」= 无界（§2.4.1）。
-
-三种做法对比：
-
-| 做法 | 摘要输入 | 有界 | 缓存 | 早期内容 |
-|---|---|---|---|---|
-| sunagent 现状 | `previous_summary + delta` | ✅ | ❌ 全 miss | 摘要的摘要 |
-| opencode | `S1 + 后续全部`（S1 在自然位置） | ✅ | ✅ 命中 | 摘要的摘要 |
-| 全量（初稿方案，已否决） | `starts[0]` 起原始消息全部 | ❌ 第 2 次就超窗 | ✅ 命中 | 原文 |
-| **本方案** | `previous_summary + delta`（不变） | ✅ | ❌ miss | 摘要的摘要 |
-
-**本方案在摘要机制上不向 opencode 靠拢**，因为靠拢需要把原文替换掉（持久化
-checkpoint），那是架构级改动，不在本次范围。本方案只改预算来源。
-
-**唯一可借鉴的缓存优化**：opencode 把 `S1` 放在自然位置而不是前置。sunagent
-做不到——`previous_summary` 必须排在 history 之前，否则 summarizer 会把它当成
-待摘要内容。所以缓存 miss 是结构性的，接受它。
-
-**不抄的部分**：`flattenAndDropOldest` 的五级降级。它是为「摘要请求本身也放不下」
-设计的，sunagent 的 `compact_observations` 兜底已经覆盖同一场景，且更简单。
-`PRECOMPUTE_LEAD` 的后台预摘要也不抄——它需要跨 turn 的后台任务，与当前
-turn-local 架构冲突。
-
-**一个数值对比值得注意**：opencode 的触发点是 `window - 15%`（≈85% 窗口），
-本方案是 `(window - max_output) × 0.7`（≈61% 窗口）。sunagent 更保守，因为
-`_view_size` 没有 tokenizer、只能靠 anchor 外推，误差比 opencode 的
-`Token.estimate` 大。这个保守度是刻意的，不要为了「对齐 opencode」而调高。
+| 不做 | 理由 |
+|---|---|
+| 「摘要请求本身也放不下」时的多级降级（逐级裁剪 transcript 到只剩 omitting） | sunagent 的 `compact_observations` 兜底已覆盖同一场景，且更简单：失败就确定性折叠，不中断 turn |
+| 后台预摘要（压缩前先算好摘要、下一轮换入） | 需要跨 turn 的后台任务，与当前 turn-local 架构冲突；本方案用 §2.8 的「turn 内持续、跨 turn 重建」视图生命周期替代 |
 
 ### 2.8 视图生命周期：turn 内持续，跨 turn 重建
 
@@ -388,15 +338,6 @@ if definition.budget_gated and gate_budget.size(working) <= gate_budget.limit:
 `docs/llm-summary-frequency-plan.md:56` 提过 `compact_target_chars`（默认
 `0.7 × context_budget`），但**代码里不存在**，是没落地的提案。
 
-opencode 有四道**显式**防抖，sunagent 一道都没有：
-
-| opencode | 作用 |
-|---|---|
-| `due()` 的 one-shot guard（`:440-444`） | `if (last?.type === "compaction" && last.status === "completed") return false` —— 刚压完先让 runner 用新视图重建请求 |
-| `keep: 15_000` tokens | 尾巴按 token 封顶，压缩后视图有界 |
-| `PRECOMPUTED_TAIL_SHARE = 0.4`（`:169`） | 换入的摘要旁边保留的 verbatim 尾巴最多占预算 40%，注释明说「so the next cycle keeps room」；尾巴更长时改为从头摘要 |
-| `RESERVE_SHARE/RESERVE_MIN` 的余量 | 注释明说「absorbs a large step past the trigger」 |
-
 **但 sunagent 有隐式回滞**：压缩后视图 ≈
 `leading + summary(≤4k) + preserved(≤8k chars) + tail(2 轮)`，远小于 `limit`；
 之后每轮 `append` 只加一条消息，要重新长到 `limit` 需要很多轮。所以「压完马上
@@ -413,8 +354,8 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
 **建议加一道廉价保险**（Step 2 第 7 项，约 10 行）：`TurnHistory` 记
 `_compacted_at_size`，若本次压缩后 `size(view) >= limit` 且
 `size(view) >= _compacted_at_size`（压不动了），则跳过压缩并打
-`context.compaction.stalled` 事件，交给 400 硬门兜底。这比 opencode 的
-one-shot guard 更精确——它只在「压了也没用」时停手，不会误伤正常的高频压缩。
+`context.compaction.stalled` 事件，交给 400 硬门兜底。它只在「压了也没用」时
+停手，不会误伤正常的高频压缩。
 
 ---
 
