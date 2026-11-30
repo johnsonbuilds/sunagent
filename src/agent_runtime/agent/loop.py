@@ -26,6 +26,7 @@ from agent_runtime.agent.tool_dispatch import (
     tool_trace_metadata,
 )
 from agent_runtime.agent.turn_collaborators import TurnCollaborators
+from agent_runtime.agent.turn_guard import GuardStop
 from agent_runtime.agent.turn_history import (
     Conversation,
     TurnHistory,
@@ -138,12 +139,36 @@ class AgentTurn:
                 stop = await self.tool_runner.dispatch(
                     outcomes, iteration, history)
                 if stop is not None:
-                    agent_meta.update(history.token_totals, iterations=iteration)
-                    return stop
+                    return self._finish_guard_stop(
+                        stop, history, iteration, agent_meta)
 
             return await self._summary_turn(history, agent_meta)
         finally:
             agent_meta.update(history.token_totals)
+
+    def _finish_guard_stop(self, stop: GuardStop, history: TurnHistory,
+                           iteration: int,
+                           agent_meta: dict[str, Any]) -> str:
+        """End the turn on a guard stop; the notice goes to the user only.
+
+        The notice is runtime-authored and addressed to the user, so it never
+        enters the conversation: posing it as an assistant message would claim
+        authorship the model does not have.
+
+        A stop the model could not avoid is a failed run: the answer still
+        reaches the user, but ``runtime.error`` keeps it out of the success
+        bucket (the fuse's "handle it manually" framing only fits the
+        model-repairable case).
+        """
+        agent_meta.update(history.token_totals, iterations=iteration)
+        if stop.failed:
+            agent_meta.update(stage="tools", error=stop.answer)
+            raise TurnFailure(stop.answer)
+        logger.debug("agent.guard_stop iteration=%d answer_chars=%d",
+                     iteration, len(stop.answer))
+        self.events.emit("agent.completed", iteration,
+                         iterations=iteration, answer=stop.answer)
+        return stop.answer
 
     async def _request(self, history: TurnHistory, iteration: int,
                        schemas: list[dict[str, Any]],

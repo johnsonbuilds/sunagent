@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from agent_runtime.agent.llm_recovery import ReasoningBudgetExceeded
+from agent_runtime.agent.tool_call_wire import RUNTIME_CALL_KEYS, is_blank
 from agent_runtime.events import EventEmitter
 from agent_runtime.runtime_config import RuntimeConfig
 from agent_runtime.trace import RunTrace
@@ -65,10 +66,16 @@ class StreamEmpty(RuntimeError):
     llm_category = "stream_empty"
 
 
-_STREAM_CALL_KEYS = frozenset({"index", "id", "function"})
-
-
 def merge_stream_tool_call(calls: list[dict[str, Any]], delta: Mapping[str, Any]) -> None:
+    """Merge one streamed tool-call delta into the assembled call.
+
+    Gateways differ in how they repeat a call across chunks: some send
+    ``id``/``type``/extras exactly once and omit them afterwards, others resend
+    them as empty strings on every continuation chunk (``llm.wavespeed.ai``
+    does).  The call's identity (``id``/``type``) is therefore locked by the
+    first chunk that carries it: a blank value never replaces a real one, and a
+    later non-blank one cannot rewrite it either.
+    """
     index = delta.get("index", len(calls))
     if not isinstance(index, int):
         index = len(calls)
@@ -76,8 +83,10 @@ def merge_stream_tool_call(calls: list[dict[str, Any]], delta: Mapping[str, Any]
         calls.append({"id": "", "type": "function",
                       "function": {"name": "", "arguments": ""}})
     target = calls[index]
-    if isinstance(delta.get("id"), str):
-        target["id"] = delta["id"]
+    for key in ("id", "type"):
+        value = delta.get(key)
+        if isinstance(value, str) and value.strip() and not target[key].strip():
+            target[key] = value
     function = delta.get("function")
     if isinstance(function, Mapping):
         target_function = target["function"]
@@ -88,10 +97,12 @@ def merge_stream_tool_call(calls: list[dict[str, Any]], delta: Mapping[str, Any]
     # Provider-specific fields stay opaque: carried verbatim onto the
     # assembled call so history can echo them back unchanged (Gemini rejects
     # the next request when a functionCall's thought_signature is missing).
-    # ``index`` is a stream-position artifact, not part of the call.
+    # A blank one is never recorded at all: echoing it back would be worse
+    # than omitting it.
     for key, value in delta.items():
-        if key not in _STREAM_CALL_KEYS:
-            target[key] = value
+        if key in RUNTIME_CALL_KEYS or is_blank(value):
+            continue
+        target[key] = value
 
 
 async def consume_stream(llm: ChatModel, messages: list[dict[str, Any]],

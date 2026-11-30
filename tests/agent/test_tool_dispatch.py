@@ -9,10 +9,13 @@ sys.path.insert(0, str(Path(__file__).parents[2] / "src"))
 from agent_runtime.agent.runtime_message import is_runtime_user_message
 from agent_runtime.agent.turn_factory import run_turn
 from agent_runtime.agent.tool_dispatch import (
+    ToolCallContractError,
     available_tools_hint,
     classify_tool_calls,
     rejected_observation_message,
+    tool_call_payload,
     tool_observation_message,
+    tool_trace_metadata,
     validate_tool_call,
 )
 from agent_runtime.harness import from_dict
@@ -92,24 +95,136 @@ class NestedArgumentValidationTests(unittest.TestCase):
 
 
 class ObservationProvenanceTests(unittest.TestCase):
-    def test_missing_id_observation_is_marked_runtime(self) -> None:
-        message = tool_observation_message(
-            {"type": "function",
-             "function": {"name": "weather", "arguments": "{}"}},
-            "tool_call_id is required",
-        )
+    def test_missing_call_id_is_synthesized_by_the_runtime(self) -> None:
+        raw = {"type": "function",
+               "function": {"name": "grep_search",
+                            "arguments": '{"pattern": "x"}'}}
 
-        self.assertEqual(message["role"], "user")
-        self.assertTrue(is_runtime_user_message(message))
-        self.assertEqual(message["metadata"]["kind"], "tool_observation")
+        validated = validate_tool_call(raw, _schemas())
+
+        self.assertTrue(validated.id.startswith("call_"))
+
+    def test_synthesized_ids_are_unique(self) -> None:
+        raw = {"type": "function",
+               "function": {"name": "grep_search",
+                            "arguments": '{"pattern": "x"}'}}
+
+        first = validate_tool_call(raw, _schemas())
+        second = validate_tool_call(raw, _schemas())
+
+        self.assertNotEqual(first.id, second.id)
+
+    def test_a_whitespace_id_is_synthesized_too(self) -> None:
+        raw = {"id": "   ", "type": "function",
+               "function": {"name": "grep_search",
+                            "arguments": '{"pattern": "x"}'}}
+
+        validated = validate_tool_call(raw, _schemas())
+
+        self.assertTrue(validated.id.startswith("call_"))
+
+    def test_a_synthesized_id_is_logged(self) -> None:
+        raw = {"type": "function",
+               "function": {"name": "grep_search",
+                            "arguments": '{"pattern": "x"}'}}
+
+        with self.assertLogs("agent_runtime.agent.tool_dispatch",
+                             level="WARNING") as logs:
+            validated = validate_tool_call(raw, _schemas())
+
+        self.assertIn(validated.id, logs.output[0])
+
+    def test_a_rejected_call_logs_no_synthesized_id(self) -> None:
+        # The id would be discarded with the call, so it must not be invented.
+        raw = {"type": "function",
+               "function": {"name": "grep", "arguments": "{}"}}
+
+        with self.assertNoLogs("agent_runtime.agent.tool_dispatch",
+                               level="WARNING"):
+            with self.assertRaises(ValueError):
+                validate_tool_call(raw, _schemas())
+
+    def test_blank_provider_extras_never_reach_the_history(self) -> None:
+        raw = {"id": "call_1", "type": "function",
+               "function": {"name": "grep_search",
+                            "arguments": '{"pattern": "x"}'},
+               "extra_content": {"google": {}}}
+
+        validated = validate_tool_call(raw, _schemas())
+
+        self.assertEqual(validated.extras, {})
+
+    def test_falsy_non_string_arguments_are_a_contract_error(self) -> None:
+        for arguments in (0, False, [], {}):
+            raw = {"id": "call_1", "type": "function",
+                   "function": {"name": "grep_search",
+                                "arguments": arguments}}
+            with self.assertRaises(ToolCallContractError):
+                validate_tool_call(raw, _schemas())
+
+    def test_absent_arguments_default_to_an_empty_object(self) -> None:
+        for arguments in (None, ""):
+            raw = {"id": "call_1", "type": "function",
+                   "function": {"name": "grep_search",
+                                "arguments": arguments}}
+            # The default "{}" reaches schema validation instead of being
+            # rejected as a wire-contract violation.
+            with self.assertRaises(ValueError) as caught:
+                validate_tool_call(raw, _schemas())
+
+            self.assertNotIsInstance(caught.exception, ToolCallContractError)
+            self.assertIn("missing required argument", str(caught.exception))
+
+    def test_client_broken_calls_are_contract_errors(self) -> None:
+        for raw in ({}, {"id": "call_1"},
+                    {"id": "call_1", "function": {"name": "grep_search",
+                                                  "arguments": {"pattern": "x"}}}):
+            with self.assertRaises(ToolCallContractError):
+                validate_tool_call(raw, _schemas())
+
+    def test_a_whitespace_only_tool_name_is_a_contract_error(self) -> None:
+        with self.assertRaises(ToolCallContractError):
+            validate_tool_call(_call("   "), _schemas())
+
+    def test_a_padded_tool_name_is_normalized(self) -> None:
+        validated = validate_tool_call(
+            _call("  grep_search  ", '{"pattern": "x"}'), _schemas())
+
+        self.assertEqual(validated.name, "grep_search")
+
+    def test_observation_carries_the_declared_call_id(self) -> None:
+        message = tool_observation_message("call_1", "sunny")
+
+        self.assertEqual(message, {"role": "tool", "tool_call_id": "call_1",
+                                   "content": "sunny"})
 
     def test_rejected_observation_is_marked_runtime(self) -> None:
         message = rejected_observation_message(
-            _call("weather"), "Tool call to weather was rejected.")
+            "Tool call to weather was rejected.")
 
         self.assertEqual(message["role"], "user")
         self.assertTrue(is_runtime_user_message(message))
         self.assertEqual(message["metadata"]["kind"], "tool_rejection")
+        self.assertIn("corrected arguments", message["content"])
+
+    def test_contract_rejection_does_not_ask_for_corrected_arguments(self) -> None:
+        message = rejected_observation_message(
+            "Tool call to weather was rejected and not executed.", contract=True)
+
+        content = message["content"].lower()
+        self.assertIn("dropped by the runtime", content)
+        self.assertNotIn("retry", content)
+        self.assertNotIn("corrected arguments", content)
+
+    def test_payload_reports_the_normalized_tool_name(self) -> None:
+        raw = {"id": "call_1",
+               "function": {"name": "  grep_search  ",
+                            "arguments": '{"pattern": "x"}'}}
+
+        self.assertEqual(tool_call_payload(raw)["tool"], "grep_search")
+        self.assertEqual(tool_call_payload(raw, name="canonical")["tool"],
+                         "canonical")
+        self.assertEqual(tool_trace_metadata(raw)["tool"], "grep_search")
 
 
 class FakeLLM:

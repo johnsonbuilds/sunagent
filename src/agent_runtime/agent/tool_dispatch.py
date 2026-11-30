@@ -7,18 +7,29 @@ before execution and conversation recording.
 from __future__ import annotations
 
 import json
+import logging
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from agent_runtime.agent.runtime_message import runtime_user_message
+from agent_runtime.agent.tool_call_wire import RUNTIME_CALL_KEYS, is_blank
 from agent_runtime.tools.schema_gate import matches_type, nested_problem
 from agent_runtime.trace import RunTrace
 
 
-# Wire keys the runtime itself owns; everything else on a tool call is a
-# provider-specific field kept opaque for replay.
-_RUNTIME_CALL_KEYS = frozenset({"id", "type", "function", "index"})
+logger = logging.getLogger(__name__)
+
+
+class ToolCallContractError(ValueError):
+    """The provider broke the tool-call wire contract, not the model.
+
+    A missing function object, a non-string argument payload, or a nameless
+    call cannot be repaired by the model retrying: the runtime would receive
+    the same shape again.  Distinct from the repairable validation errors
+    (unknown tool, bad arguments), whose message is actionable for the model.
+    """
 
 
 @dataclass(frozen=True)
@@ -78,31 +89,43 @@ def available_tools_hint(schemas: list[dict[str, Any]]) -> str:
     return ", ".join(parts)
 
 
+def _runtime_call_id() -> str:
+    """A correlation id the runtime owns.
+
+    ``tool_call_id`` is only an intra-request correlation key: the provider
+    never validates it against ids it generated, and the model just echoes it
+    back.  So a provider that omits it costs us nothing but a synthetic value.
+    """
+    return f"call_{uuid.uuid4().hex[:16]}"
+
+
 def validate_tool_call(tool_call: Any, schemas: list[dict[str, Any]]) -> ValidatedToolCall:
     """Validate and normalize an untrusted LLM tool call."""
     if not isinstance(tool_call, Mapping):
-        raise ValueError("tool call must be an object")
-
-    call_id = tool_call.get("id")
-    if not isinstance(call_id, str) or not call_id:
-        raise ValueError("tool_call_id is required")
+        raise ToolCallContractError("tool call must be an object")
 
     function = tool_call.get("function")
     if not isinstance(function, Mapping):
-        raise ValueError("function is required")
+        raise ToolCallContractError("function is required")
 
     name = function.get("name")
-    if not isinstance(name, str) or not name:
-        raise ValueError("tool name is required")
+    if not isinstance(name, str) or not name.strip():
+        raise ToolCallContractError("tool name is required")
+    # The name is the runtime's own identifier, so surrounding whitespace is
+    # normalized away; the id stays verbatim because it is opaque.
+    name = name.strip()
+
     schema = _schema_for_tool(schemas, name)
     if schema is None:
         raise ValueError(
             f"unknown tool: {name}. "
             f"Available tools: {available_tools_hint(schemas)}.")
 
-    raw_arguments = function.get("arguments") or "{}"
+    raw_arguments = function.get("arguments")
+    if raw_arguments is None or raw_arguments == "":
+        raw_arguments = "{}"
     if not isinstance(raw_arguments, str):
-        raise ValueError("tool arguments must be a JSON string")
+        raise ToolCallContractError("tool arguments must be a JSON string")
     try:
         arguments = json.loads(raw_arguments)
     except (TypeError, json.JSONDecodeError) as exc:
@@ -142,14 +165,29 @@ def validate_tool_call(tool_call: Any, schemas: list[dict[str, Any]]) -> Validat
     if problem:
         raise ValueError(problem)
 
+    # Synthesized last, once the call is known to be usable: an id invented for
+    # a call that is then rejected would appear in no history and no trace.
+    call_id = tool_call.get("id")
+    if not isinstance(call_id, str) or not call_id.strip():
+        # Filling this in is the runtime's job: the model cannot set it, so
+        # asking it to retry would only loop.
+        call_id = _runtime_call_id()
+        logger.warning("tool.call.id_synthesized tool=%r call_id=%s",
+                       name, call_id)
+
     return ValidatedToolCall(call_id, name, arguments,
                              _provider_extras(tool_call))
 
 
 def _provider_extras(tool_call: Mapping[str, Any]) -> dict[str, Any]:
-    """Provider-specific call fields, carried verbatim and never interpreted."""
+    """Provider-specific call fields, carried verbatim and never interpreted.
+
+    Blank ones are dropped on this path too: a non-streamed response can carry
+    ``"extra_content": ""`` just as a streamed chunk can, and echoing that
+    back is worse than omitting it.
+    """
     return {key: value for key, value in tool_call.items()
-            if key not in _RUNTIME_CALL_KEYS}
+            if key not in RUNTIME_CALL_KEYS and not is_blank(value)}
 
 
 def classify_tool_calls(tool_calls: list[Any],
@@ -181,26 +219,23 @@ def canonical_tool_calls(outcomes: list[ToolCallOutcome]) -> list[dict[str, Any]
             for outcome in outcomes if outcome.validated is not None]
 
 
-def tool_observation_message(tool_call: Any, content: str,
+def tool_observation_message(call_id: str, content: str,
                               metadata: dict[str, Any] | None = None
                               ) -> dict[str, Any]:
-    """Build the observation message for a tool call's outcome.
+    """Build the observation message for an executed tool call.
+
+    ``call_id`` is the id the assistant message declared for this call — the
+    validated one, which the runtime synthesizes when the provider sends none,
+    so the pair always correlates.
 
     ``metadata`` carries programmatic side-channel data (e.g. a spill path);
     it never enters the model-facing ``content``.
     """
-    call_id = tool_call.get("id", "") if isinstance(tool_call, Mapping) else ""
-    if isinstance(call_id, str) and call_id:
-        message: dict[str, Any] = {"role": "tool", "tool_call_id": call_id,
-                                   "content": content}
-        if metadata:
-            message["metadata"] = metadata
-        return message
-    # The model must retry because a tool message cannot be correlated without an ID.
-    return runtime_user_message(
-        f"{content} Please retry this tool call with a valid tool_call_id.",
-        kind="tool_observation",
-    )
+    message: dict[str, Any] = {"role": "tool", "tool_call_id": call_id,
+                               "content": content}
+    if metadata:
+        message["metadata"] = metadata
+    return message
 
 
 def rejected_observation_content(tool_call: Any, observation: str) -> str:
@@ -210,19 +245,24 @@ def rejected_observation_content(tool_call: Any, observation: str) -> str:
     return f"Tool call to {name} was rejected and not executed. {observation}"
 
 
-def rejected_observation_message(tool_call: Any, content: str) -> dict[str, Any]:
+def rejected_observation_message(content: str, *,
+                                 contract: bool = False) -> dict[str, Any]:
     """Build the observation message for a tool call rejected before execution.
 
     The rejected call never enters the conversation history, so the observation
     must be a user message: a ``role: "tool"`` message would reference a
-    tool_call_id that no assistant message carries.
+    tool_call_id that no assistant message carries.  A repairable rejection
+    asks for corrected arguments; a wire-contract violation is not the model's
+    to repair, so it carries no retry instruction at all — telling the model to
+    redo an unfixable call only loops until the fuse trips.
     """
-    call_id = tool_call.get("id") if isinstance(tool_call, Mapping) else None
-    if isinstance(call_id, str) and call_id:
-        retry = "Please retry with corrected arguments."
-    else:
-        retry = "Please retry this tool call with a valid tool_call_id."
-    return runtime_user_message(f"{content} {retry}", kind="tool_rejection")
+    if contract:
+        return runtime_user_message(
+            f"{content} Dropped by the runtime: provider protocol violation.",
+            kind="tool_rejection")
+    return runtime_user_message(
+        f"{content} Please retry with corrected arguments.",
+        kind="tool_rejection")
 
 
 def trace_tool_rejection(trace: RunTrace, iteration: int,
@@ -238,14 +278,21 @@ def trace_tool_rejection(trace: RunTrace, iteration: int,
     trace.emit("tool.end", iteration, **end_meta)
 
 
-def tool_trace_metadata(tool_call: Any) -> dict[str, Any]:
-    """Return identifiers without copying the model's full tool payload."""
+def tool_trace_metadata(tool_call: Any, *, call_id: str | None = None,
+                         name: str | None = None) -> dict[str, Any]:
+    """Return identifiers without copying the model's full tool payload.
+
+    ``call_id``/``name`` override the raw payload so the trace reports the
+    identifiers the runtime actually used (a synthesized id, a normalized
+    name).
+    """
     if not isinstance(tool_call, Mapping):
         return {}
     function = tool_call.get("function")
+    raw_name = function.get("name") if isinstance(function, Mapping) else None
     return {
-        "tool_call_id": tool_call.get("id"),
-        "tool": function.get("name") if isinstance(function, Mapping) else None,
+        "tool_call_id": call_id if call_id is not None else tool_call.get("id"),
+        "tool": name if name is not None else _clean_name(raw_name),
     }
 
 
@@ -258,14 +305,27 @@ def _tail_text(text: Any, limit: int = 2000) -> str:
     return "..." + value[-limit:]
 
 
-def tool_call_payload(tool_call: Any) -> dict[str, Any]:
-    """Best-effort user-facing view of an untrusted tool call."""
+def _clean_name(name: Any) -> str | None:
+    """A tool name without provider padding, or ``None`` when unusable."""
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return None
+
+
+def tool_call_payload(tool_call: Any, *,
+                      name: str | None = None) -> dict[str, Any]:
+    """Best-effort user-facing view of an untrusted tool call.
+
+    ``name`` overrides the raw payload's tool name so a caller holding a
+    validated call reports the runtime's normalized identifier; without one
+    (a rejected call), the raw name is normalized the same way.
+    """
     if not isinstance(tool_call, Mapping):
-        return {"tool": None, "call_id": None, "arguments": str(tool_call)}
+        return {"tool": name, "call_id": None, "arguments": str(tool_call)}
     function = tool_call.get("function")
-    name = raw_arguments = None
+    tool_name = raw_arguments = None
     if isinstance(function, Mapping):
-        name = function.get("name")
+        tool_name = function.get("name")
         raw_arguments = function.get("arguments")
     arguments: Any = raw_arguments
     if isinstance(raw_arguments, str) and raw_arguments:
@@ -273,7 +333,8 @@ def tool_call_payload(tool_call: Any) -> dict[str, Any]:
             arguments = json.loads(raw_arguments)
         except json.JSONDecodeError:
             arguments = raw_arguments
-    return {"tool": name, "call_id": tool_call.get("id"), "arguments": arguments}
+    return {"tool": name if name is not None else _clean_name(tool_name),
+            "call_id": tool_call.get("id"), "arguments": arguments}
 
 
 _EDIT_TOOLS = frozenset({"write_file", "edit_file", "apply_patch"})
@@ -341,6 +402,7 @@ def tool_result_summary(result: Any) -> dict[str, Any]:
 
 
 __all__ = [
+    "ToolCallContractError",
     "ToolCallOutcome",
     "ValidatedToolCall",
     "available_tools_hint",

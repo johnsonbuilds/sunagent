@@ -97,6 +97,97 @@ class MergeStreamToolCallTests(unittest.TestCase):
         self.assertEqual(calls[0]["function"]["arguments"], '{"x": 1}')
 
 
+class BlankContinuationChunkTests(unittest.TestCase):
+    """Some gateways resend identity fields as empty strings.
+
+    ``llm.wavespeed.ai`` sends ``id``/``type``/``name`` on the first delta and
+    ``"id": ""``, ``"type": ""`` on every continuation chunk.  A blank value
+    must never erase what an earlier chunk established.
+    """
+
+    def test_blank_id_and_type_do_not_erase_the_call_identity(self) -> None:
+        calls: list[dict] = []
+        merge_stream_tool_call(calls, {"index": 0, **_stream_delta(
+            "call_a", "a.txt", signature=SIGNATURE)})
+        merge_stream_tool_call(calls, {"index": 0, "id": "", "type": "",
+                                        "function": {"arguments": "1}"}})
+
+        self.assertEqual(calls[0]["id"], "call_a")
+        self.assertEqual(calls[0]["type"], "function")
+        self.assertEqual(calls[0]["extra_content"], SIGNATURE)
+        self.assertEqual(calls[0]["function"]["name"], "read_file")
+
+    def test_a_blank_provider_extra_is_never_recorded(self) -> None:
+        calls: list[dict] = []
+        merge_stream_tool_call(calls, {"index": 0, **_stream_delta(
+            "call_a", "a.txt")})
+        merge_stream_tool_call(calls, {"index": 0, "extra_content": "",
+                                        "function": {"arguments": "1}"}})
+
+        self.assertNotIn("extra_content", calls[0])
+
+    def test_a_nested_blank_extra_does_not_erase_the_signature(self) -> None:
+        for blank in ({"google": {}}, {"google": {"thought_signature": ""}},
+                      {"google": {"thought_signature": "   "}}):
+            calls: list[dict] = []
+            merge_stream_tool_call(calls, {"index": 0, **_stream_delta(
+                "call_a", "a.txt", signature=SIGNATURE)})
+            merge_stream_tool_call(calls, {"index": 0, "extra_content": blank,
+                                            "function": {"arguments": "1}"}})
+
+            self.assertEqual(calls[0]["extra_content"], SIGNATURE, blank)
+
+    def test_the_first_non_blank_id_wins(self) -> None:
+        calls: list[dict] = []
+        merge_stream_tool_call(calls, {"index": 0, "id": "call_first",
+                                        "function": {"name": "read_file"}})
+        merge_stream_tool_call(calls, {"index": 0, "id": "call_second",
+                                        "function": {"arguments": "{}"}})
+
+        self.assertEqual(calls[0]["id"], "call_first")
+
+    def test_a_whitespace_id_does_not_lock_the_call(self) -> None:
+        calls: list[dict] = []
+        merge_stream_tool_call(calls, {"index": 0, "id": "   ",
+                                        "function": {"name": "read_file"}})
+        merge_stream_tool_call(calls, {"index": 0, "id": "call_real",
+                                        "function": {"arguments": "{}"}})
+
+        self.assertEqual(calls[0]["id"], "call_real")
+
+    def test_a_call_that_never_gets_an_id_stays_uncorrelated(self) -> None:
+        calls: list[dict] = []
+        merge_stream_tool_call(calls, {"index": 0, "id": "", "type": "",
+                                        "function": {"name": "read_file",
+                                                     "arguments": "{}"}})
+
+        self.assertEqual(calls[0]["id"], "")
+
+
+class GatewayIdentityEndToEndTests(unittest.IsolatedAsyncioTestCase):
+    """The incident shape, from stream deltas to a canonical history entry."""
+
+    async def test_wavespeed_shaped_stream_yields_a_correlatable_call(self) -> None:
+        deltas = [
+            {"index": 0, "id": "call_2b0864ea", "type": "function",
+             "function": {"name": "read_file"}},
+            {"index": 0, "id": "", "type": "",
+             "function": {"arguments": '{"path": "docs/x.md"}'}},
+        ]
+
+        response = await consume_stream(
+            _FakeStreamLLM(deltas), [], None, 1,
+            runtime=RuntimeConfig(model="m", base_url=None))
+        (outcome,) = classify_tool_calls(response["tool_calls"], _schemas())
+        (canonical,) = canonical_tool_calls([outcome])
+
+        self.assertIsNone(outcome.rejection)
+        self.assertEqual(canonical["id"], "call_2b0864ea")
+        self.assertEqual(canonical["type"], "function")
+        self.assertEqual(json.loads(canonical["function"]["arguments"]),
+                         {"path": "docs/x.md"})
+
+
 class StreamedExtrasTests(unittest.IsolatedAsyncioTestCase):
     async def test_extras_reach_the_assembled_response(self) -> None:
         deltas = [_stream_delta("call_a", "a.txt", signature=SIGNATURE),

@@ -732,17 +732,47 @@ class AgentLoopErrorHandlingTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(llm.messages), 2)
         self.assertIn("service unavailable", llm.messages[1][-1]["content"])
 
-    async def test_missing_tool_call_id_does_not_crash(self) -> None:
+    async def test_missing_tool_call_id_is_correlated_by_the_runtime(self) -> None:
         llm = FakeLLM([
             {"content": "", "tool_calls": [{"function": {
                 "name": "weather", "arguments": '{"location":"Paris"}'}}]},
             {"content": "recovered", "tool_calls": []},
         ])
+        events = EventEmitter()
 
-        self.assertEqual(await run_turn("weather", llm, make_registry()), "recovered")
-        self.assertEqual(llm.messages[1][-1]["role"], "user")
-        self.assertIn("tool_call_id is required", llm.messages[1][-1]["content"])
-        self.assertIn("retry this tool call with a valid tool_call_id", llm.messages[1][-1]["content"])
+        self.assertEqual(await run_turn("weather", llm, make_registry(),
+                                        events=events), "recovered")
+        # The call executes: an id the provider never sent is the runtime's to
+        # invent, not the model's mistake to correct.
+        observation = llm.messages[1][-1]
+        self.assertEqual(observation["role"], "tool")
+        self.assertIn("Paris", observation["content"])
+        declared = llm.messages[1][-2]["tool_calls"][0]["id"]
+        self.assertTrue(declared.startswith("call_"))
+        self.assertEqual(observation["tool_call_id"], declared)
+        # The user-facing event stream names the same call as the history.
+        started = next(event for event in events.events
+                       if event.event_type == "tool.started")
+        self.assertEqual(started.call_id, declared)
+
+    async def test_a_padded_tool_name_is_reported_normalized(self) -> None:
+        llm = FakeLLM([
+            {"content": "", "tool_calls": [{"id": "1", "function": {
+                "name": "  weather  ", "arguments": '{"location":"Paris"}'}}]},
+            {"content": "done", "tool_calls": []},
+        ])
+        events = EventEmitter()
+        trace = RunTrace(run_id="padded-name")
+
+        await run_turn("weather", llm, make_registry(), events=events,
+                       trace=trace)
+
+        started = next(event for event in events.events
+                       if event.event_type == "tool.started")
+        self.assertEqual(started.data["tool"], "weather")
+        trace_start = next(event for event in trace.events
+                           if event.event_type == "tool.start")
+        self.assertEqual(trace_start.data["tool"], "weather")
 
     async def test_llm_exception_is_returned(self) -> None:
         trace = RunTrace(run_id="r1")

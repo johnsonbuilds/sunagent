@@ -11,6 +11,8 @@ from agent_runtime.agent.tool_error_budget import (
     SameToolErrorBudget,
     error_signature,
 )
+from agent_runtime.agent.turn_history import Conversation
+from agent_runtime.events import EventEmitter
 from agent_runtime.harness import (
     HarnessError,
     HarnessSpec,
@@ -139,6 +141,53 @@ class LoopGuardTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(answer.startswith("STOPPED_SAME_TOOL_ERROR:"))
         self.assertEqual(len(llm.messages), 3)
+
+    async def test_repeated_contract_violation_fails_the_run(self) -> None:
+        """A call shape the model cannot repair must not read as a model error.
+
+        ``arguments`` arriving as an object is a wire-contract violation, so
+        the fuse reports a runtime-side failure (``runtime.error`` → failed
+        run) instead of asking the user to handle it manually.
+        """
+        async def ok_tool(location: str) -> str:
+            return location
+
+        broken = {"content": "", "tool_calls": [{"id": "1", "function": {
+            "name": "weather", "arguments": {"location": "Paris"}}}]}
+        llm = FakeLLM([broken, broken, broken])
+        events = EventEmitter()
+        conversation = Conversation()
+
+        answer = await run_turn("weather", llm, make_registry(ok_tool),
+                                harness=make_harness(3), events=events,
+                                conversation=conversation)
+
+        self.assertTrue(answer.startswith("TOOL_CONTRACT_ERROR:"))
+        self.assertEqual(len(llm.messages), 3)
+        kinds = [event.event_type for event in events.events]
+        self.assertIn("runtime.error", kinds)
+        self.assertNotIn("agent.completed", kinds)
+        # A runtime-defect notice must not become context for the next turn.
+        self.assertFalse([message for message in conversation.messages
+                          if "TOOL_CONTRACT_ERROR" in str(message.get("content"))])
+
+    async def test_a_guard_stop_stays_out_of_the_conversation(self) -> None:
+        """The stop notice is addressed to the user; the model never said it."""
+        async def failing_tool(location: str) -> str:
+            raise RuntimeError("service unavailable")
+
+        llm = FakeLLM([tool_call_response("1"), tool_call_response("2"),
+                       tool_call_response("3")])
+        conversation = Conversation()
+
+        answer = await run_turn("weather", llm, make_registry(failing_tool),
+                                harness=make_harness(3),
+                                conversation=conversation)
+
+        self.assertTrue(answer.startswith("STOPPED_SAME_TOOL_ERROR:"))
+        self.assertFalse([message for message in conversation.messages
+                          if message.get("role") == "assistant"
+                          and "STOPPED_SAME_TOOL_ERROR" in str(message.get("content"))])
 
     async def test_success_in_between_prevents_the_stop(self) -> None:
         calls = {"n": 0}

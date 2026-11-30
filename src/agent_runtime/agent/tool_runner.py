@@ -17,7 +17,7 @@ from agent_runtime.agent.tool_dispatch import (
     tool_result_summary,
     tool_trace_metadata,
 )
-from agent_runtime.agent.turn_guard import TurnGuard
+from agent_runtime.agent.turn_guard import GuardStop, TurnGuard
 from agent_runtime.agent.turn_history import TurnHistory
 from agent_runtime.events import EventEmitter
 from agent_runtime.harness import HarnessSpec
@@ -43,11 +43,11 @@ class ToolRunner:
 
     async def dispatch(self, outcomes: list[ToolCallOutcome],
                        iteration: int,
-                       history: TurnHistory) -> str | None:
-        """Run the iteration's calls; a returned string is a guard stop."""
+                       history: TurnHistory) -> GuardStop | None:
+        """Run the iteration's calls; a returned stop ends the turn."""
         # Rejections are user messages, so defer them until tool messages land.
         deferred_rejections: list[dict[str, Any]] = []
-        stop: str | None = None
+        stop: GuardStop | None = None
         try:
             for outcome in outcomes:
                 stop = await self._dispatch_one(
@@ -64,21 +64,28 @@ class ToolRunner:
     async def _dispatch_one(
             self, outcome: ToolCallOutcome, iteration: int,
             history: TurnHistory,
-            deferred_rejections: list[dict[str, Any]]) -> str | None:
+            deferred_rejections: list[dict[str, Any]]) -> GuardStop | None:
         tool_call = outcome.tool_call
-        tool_meta = tool_trace_metadata(tool_call)
+        validated = outcome.validated
+        tool_meta = tool_trace_metadata(
+            tool_call,
+            call_id=validated.id if validated else None,
+            name=validated.name if validated else None)
         logger.debug("tool.dispatch iteration=%d tool=%r tool_call_id=%r",
                      iteration, tool_meta.get("tool"),
                      tool_meta.get("tool_call_id"))
-        payload = tool_call_payload(tool_call)
+        payload = tool_call_payload(
+            tool_call, name=validated.name if validated else None)
+        # The event stream must name the same call the trace and the history
+        # do, so a synthesized id is used here too.
+        call_id = validated.id if validated is not None else payload["call_id"]
         self.events.emit("tool.started", iteration,
-                         call_id=payload["call_id"], tool=payload["tool"],
+                         call_id=call_id, tool=payload["tool"],
                          arguments=payload["arguments"])
         tool_started = time.monotonic()
         if outcome.rejection is not None:
             return self._handle_rejection(
                 outcome, iteration, payload, deferred_rejections)
-        validated = outcome.validated
         assert validated is not None
         self.trace.emit("tool.start", iteration,
                         tool=validated.name, tool_call_id=validated.id,
@@ -90,12 +97,11 @@ class ToolRunner:
             raise
         except Exception as exc:
             return self._handle_execution_error(
-                exc, validated, tool_call, payload, iteration, history,
-                tool_started)
+                exc, validated, payload, iteration, history, tool_started)
         # Time the call itself, before rendering: ``duration_ms`` includes
         # the observation spill I/O, ``exec_ms`` must not.
         exec_ms = round((time.monotonic() - tool_started) * 1000, 3)
-        await self._record_result(result, validated, tool_call, history,
+        await self._record_result(result, validated, history,
                                   iteration, tool_started, exec_ms)
         return None
 
@@ -139,7 +145,7 @@ class ToolRunner:
     def _handle_rejection(
             self, outcome: ToolCallOutcome, iteration: int,
             payload: dict[str, Any],
-            deferred_rejections: list[dict[str, Any]]) -> str | None:
+            deferred_rejections: list[dict[str, Any]]) -> GuardStop | None:
         rejection = outcome.rejection
         assert rejection is not None
         deferred_rejections.append(
@@ -149,8 +155,8 @@ class ToolRunner:
 
     def _handle_execution_error(
             self, exc: Exception, validated: ValidatedToolCall,
-            tool_call: Any, payload: dict[str, Any], iteration: int,
-            history: TurnHistory, tool_started: float) -> str | None:
+            payload: dict[str, Any], iteration: int,
+            history: TurnHistory, tool_started: float) -> GuardStop | None:
         logger.error("tool.error iteration=%d tool=%r error=%s",
                      iteration, validated.name, exc)
         kind = error_kind(type(exc).__name__)
@@ -160,15 +166,15 @@ class ToolRunner:
         self._end_tool(validated, iteration, tool_started, status="error",
                        fields={"error_kind": kind}, error=str(exc))
         self.events.emit("tool.failed", iteration,
-                         call_id=payload["call_id"],
+                         call_id=validated.id,
                          tool=payload["tool"], error=str(exc))
         observation = self.harness.tool_error_observation(
             exc, tool=payload["tool"])
-        history.append(tool_observation_message(tool_call, observation))
+        history.append(tool_observation_message(validated.id, observation))
         return self.guard.check_tool_error(iteration, validated.name, exc)
 
     async def _record_result(self, result: Any, validated: ValidatedToolCall,
-                             tool_call: Any, history: TurnHistory,
+                             history: TurnHistory,
                              iteration: int, tool_started: float,
                              exec_ms: float | None = None) -> None:
         # Render first: the observation decides whether the result spilled,
@@ -185,7 +191,7 @@ class ToolRunner:
         metadata = ({"spill_path": rendered.spill_path}
                     if rendered.spill_path else None)
         history.append(tool_observation_message(
-            tool_call, rendered.text, metadata))
+            validated.id, rendered.text, metadata))
         self.guard.note_success()
 
 

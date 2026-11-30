@@ -13,12 +13,9 @@ from agent_runtime.agent.tool_dispatch import (
 )
 
 
-def _tool_call(name: str = "weather", call_id: str | None = "1") -> dict:
-    call = {"type": "function",
+def _tool_call(name: str = "weather") -> dict:
+    return {"id": "1", "type": "function",
             "function": {"name": name, "arguments": "{}"}}
-    if call_id is not None:
-        call["id"] = call_id
-    return call
 
 
 class TurnFoldTests(unittest.TestCase):
@@ -82,7 +79,6 @@ class TurnFoldTests(unittest.TestCase):
 
     def test_rejected_tool_observation_does_not_open_a_turn(self) -> None:
         rejection = rejected_observation_message(
-            _tool_call(),
             "Tool call to weather was rejected and not executed. "
             "missing required argument: location",
         )
@@ -103,9 +99,8 @@ class TurnFoldTests(unittest.TestCase):
              ("user", "task2"), ("assistant", "final2")],
         )
 
-    def test_tool_observation_without_call_id_does_not_open_a_turn(self) -> None:
-        observation = tool_observation_message(
-            _tool_call(call_id=None), "tool_call_id is required")
+    def test_tool_observation_does_not_open_a_turn(self) -> None:
+        observation = tool_observation_message("call_1", "sunny")
         messages = [
             {"role": "user", "content": "task1"},
             {"role": "assistant", "content": "", "tool_calls": [_tool_call()]},

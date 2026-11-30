@@ -15,10 +15,12 @@ NOT here: it only touches the request view, so it belongs to
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import Any
 
 from agent_runtime.agent.runtime_message import runtime_user_message
 from agent_runtime.agent.tool_dispatch import (
+    ToolCallContractError,
     ToolCallOutcome,
     rejected_observation_content,
     rejected_observation_message,
@@ -33,6 +35,19 @@ from agent_runtime.harness import HarnessSpec
 from agent_runtime.trace import RunTrace
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class GuardStop:
+    """A guard decision to end the turn.
+
+    ``failed`` marks a stop the model could not have avoided (a provider or
+    runtime contract violation), so the caller ends the run as failed instead
+    of presenting it as a model-side early exit.
+    """
+
+    answer: str
+    failed: bool = False
 
 
 class TurnGuard:
@@ -98,30 +113,39 @@ class TurnGuard:
         self.trace.emit("budget.reminder", iteration, remaining=remaining)
 
     def check_tool_error(self, iteration: int, tool: Any,
-                         error: Exception) -> str | None:
+                         error: Exception) -> GuardStop | None:
         """Stop the turn when one tool repeats one failure too often.
 
-        Returns the manual-handling message when the budget trips,
-        else ``None`` to let the loop continue.
+        Returns the guard's stop decision when the budget trips, else
+        ``None`` to let the loop continue.
         """
         count, tripped = self.error_budget.note_failure(
             tool if isinstance(tool, str) else None, error)
         if not tripped:
             return None
         detail = str(error).strip().split("\n")[0][:500] or "unknown error"
-        answer = (
-            f"STOPPED_SAME_TOOL_ERROR: tool {tool!r} failed {count} "
-            f"times in a row with the same error: {detail} "
-            f"Stopped early to save iterations; "
-            f"please handle it manually and resume."
-        )
-        logger.error("loop.guard iteration=%d tool=%r consecutive=%d error=%s",
-                     iteration, tool, count, detail)
+        contract = isinstance(error, ToolCallContractError)
+        if contract:
+            answer = (
+                f"TOOL_CONTRACT_ERROR: tool {tool!r} produced the same "
+                f"unusable call {count} times in a row: {detail} "
+                f"The runtime could not correlate it; this is a provider or "
+                f"runtime defect, not a model mistake."
+            )
+        else:
+            answer = (
+                f"STOPPED_SAME_TOOL_ERROR: tool {tool!r} failed {count} "
+                f"times in a row with the same error: {detail} "
+                f"Stopped early to save iterations; "
+                f"please handle it manually and resume."
+            )
+        logger.error("loop.guard iteration=%d tool=%r consecutive=%d "
+                     "contract=%s error=%s", iteration, tool, count,
+                     contract, detail)
         self.trace.emit("loop.guard", iteration, tool=tool,
-                        error=str(error)[:500], consecutive=count)
-        self.events.emit("agent.completed", iteration,
-                         iterations=iteration, answer=answer)
-        return answer
+                        error=str(error)[:500], consecutive=count,
+                        contract=contract)
+        return GuardStop(answer, failed=contract)
 
     def note_success(self) -> None:
         """An executed tool call produced new information: reset the fuse."""
@@ -147,7 +171,9 @@ class TurnGuard:
         observation = rejected_observation_content(
             tool_call,
             self.harness.tool_error_observation(rejection, tool=payload["tool"]))
-        return rejected_observation_message(tool_call, observation)
+        return rejected_observation_message(
+            observation,
+            contract=isinstance(rejection, ToolCallContractError))
 
 
-__all__ = ["TurnGuard"]
+__all__ = ["GuardStop", "TurnGuard"]

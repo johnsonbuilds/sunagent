@@ -97,6 +97,13 @@ class ImportGraphTests(unittest.TestCase):
             SRC / "agent_runtime" / "run_records.py")
         self.assertEqual(imports, set(), imports)
 
+    def test_stream_layer_does_not_depend_on_tool_dispatch(self) -> None:
+        """Wire facts live in a leaf module, not in the dispatch layer."""
+        imports = agent_runtime_imports(
+            SRC / "agent_runtime" / "agent" / "llm_stream.py")
+        self.assertNotIn("agent_runtime.agent.tool_dispatch", imports)
+        self.assertIn("agent_runtime.agent.tool_call_wire", imports)
+
     def test_trace_stats_only_depends_on_run_records(self) -> None:
         imports = agent_runtime_imports(
             SRC / "agent_runtime" / "trace_stats.py")
