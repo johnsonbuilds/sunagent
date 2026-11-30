@@ -39,10 +39,11 @@ def _summarizer_factory(runtime: RuntimeConfig) -> SummarizerFactory:
 
     def _build() -> ChatModel:
         model = runtime.summary_model or runtime.model
-        # Summarizing runs with ``tools=None`` and reasoning effort "none":
-        # nothing is replayed, so pin the irrelevant bit off.
+        # The summarizer thinks at ``low`` effort and needs the main loop's
+        # thinking as input: replaying it is what lets the snapshot explain
+        # *why* an attempt failed, not just what it did.
         return OpenAICompatibleLLM(config=replace(runtime, model=model),
-                                   echo_reasoning=False)
+                                   echo_reasoning=True)
 
     return _build
 
@@ -73,7 +74,9 @@ def resolve_turn(*, catalog: ModelCatalog, model_id: str | None,
         runtime=runtime,
         harness=harness,
         llm=OpenAICompatibleLLM(config=runtime,
-                                echo_reasoning=entry.echo_reasoning),
+                                echo_reasoning=entry.echo_reasoning,
+                                context_window=entry.context_window,
+                                max_output=entry.max_output),
         tools=_turn_tools(harness, runtime),
         stream=runtime.streaming,
         summarizer_factory=_summarizer_factory(runtime),

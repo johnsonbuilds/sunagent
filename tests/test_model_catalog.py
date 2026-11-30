@@ -66,6 +66,37 @@ class CatalogFromDictTests(unittest.TestCase):
         with self.assertRaises(ModelCatalogError):
             catalog_from_dict(data)
 
+    def test_context_window_and_max_output_are_optional(self) -> None:
+        data = sample()
+        data["models"][1]["context_window"] = 131_072
+        data["models"][1]["max_output"] = 16_384
+
+        catalog = catalog_from_dict(data)
+
+        main = catalog.require("main")
+        self.assertIsNone(main.context_window)
+        self.assertIsNone(main.max_output)
+        fast = catalog.require("fast")
+        self.assertEqual(fast.context_window, 131_072)
+        self.assertEqual(fast.max_output, 16_384)
+
+    def test_non_positive_or_non_integer_window_values_are_rejected(self) -> None:
+        for value in (0, -1, True, "1000000", 1.5):
+            for key in ("context_window", "max_output"):
+                with self.subTest(value=value, key=key):
+                    data = sample()
+                    data["models"][0][key] = value
+                    with self.assertRaises(ModelCatalogError):
+                        catalog_from_dict(data)
+
+    def test_max_output_must_stay_below_the_context_window(self) -> None:
+        data = sample()
+        data["models"][0]["context_window"] = 128_000
+        data["models"][0]["max_output"] = 128_000
+
+        with self.assertRaises(ModelCatalogError):
+            catalog_from_dict(data)
+
     def test_default_falls_back_to_the_first_entry(self) -> None:
         data = sample()
         del data["default"]

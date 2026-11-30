@@ -204,6 +204,18 @@ def _budget_reminder(value: Any) -> BudgetReminder:
     return BudgetReminder(enabled=enabled, at_fractions=tuple(sorted(fractions)))
 
 
+def _deprecated_context_budget(section: Mapping[str, Any]) -> int | None:
+    """The retired ``context_budget`` gene: accepted, warned about, overrides."""
+    raw = section.get("context_budget")
+    if raw is None:
+        return None
+    budget = _positive_int(raw, "context.context_budget", DEFAULT_CONTEXT_BUDGET)
+    logger.warning(
+        "context.context_budget is deprecated; declare context_window in "
+        "model.json (%d still overrides the derived budget)", budget)
+    return budget
+
+
 def _context_genome(data: Mapping[str, Any]) -> ContextGenome:
     # ``memory`` is the legacy gene name: old manifests still carry it, new ones
     # use ``context``.  Both present is ambiguous -> reject.
@@ -237,9 +249,7 @@ def _context_genome(data: Mapping[str, Any]) -> ContextGenome:
         budget_unit=budget_unit,
         head_chars=_positive_int(section.get("head_chars"),
                                  "context.head_chars", DEFAULT_HEAD_CHARS),
-        context_budget=_positive_int(section.get("context_budget"),
-                                     "context.context_budget",
-                                     DEFAULT_CONTEXT_BUDGET),
+        context_budget=_deprecated_context_budget(section),
         window_rounds=_positive_int(section.get("window_rounds"),
                                     "context.window_rounds",
                                     DEFAULT_WINDOW_ROUNDS),

@@ -1,6 +1,9 @@
 # 上下文预算改为「模型窗口 × 70%」：实施方案
 
-> 状态：待实施（本文只描述方案，未改代码）
+> 状态：**实施完成（未提交）**。Step 1–6 全部落地，`uv run python -m pytest -q`
+> 全绿（1018 passed / 71 subtests）。
+> 本文档已按实施反馈修订 5 处不一致（§3 步骤与 §2 设计对齐、Step 1 补透传接线、
+> `window_declared` 断链、§2.9 与 Step 2 第 7 项口径统一、§5 纳入 §3）。
 > 已按讨论修订：阈值 610k 确认；`context_budget` 弃用（单一真相源 = `model.json`
 > 的 `context_window`）；摘要输入上限不引入比例系数，保持 150k + 窗口上界钳制。
 > 新增 §2.7（明确不做的两项）、§2.8（视图生命周期）、§2.9（防抖现状确认）。
@@ -84,20 +87,36 @@ max_output: int | None = None       # 单次响应输出上限（tokens）
 ### 2.2 缺省值：1M / 128k，且必须可观测
 
 新增 `src/agent_runtime/runtime_config.py` 里的解析器，**完全镜像
-`resolve_echo_reasoning`（`:212`）的形态**：
+`resolve_echo_reasoning`（`:212`）的形态**，并把四个端点事实收成一个值对象：
 
 ```python
 DEFAULT_CONTEXT_WINDOW = 1_000_000
 DEFAULT_MAX_OUTPUT = 128_000
 
-def resolve_context_window(llm: Any | None) -> tuple[int, int, bool]:
-    """(context_window, max_output, declared) —— declared=False 表示走了缺省。"""
+@dataclass(frozen=True)
+class EndpointFacts:
+    echo_reasoning: bool = False
+    context_window: int = DEFAULT_CONTEXT_WINDOW
+    max_output: int = DEFAULT_MAX_OUTPUT
+    window_declared: bool = False
+
+    @classmethod
+    def resolve(cls, llm: Any | None) -> "EndpointFacts": ...
 ```
+
+`resolve_context_window(llm) -> (window, max_output, declared)` 保留为薄封装
+（`trace.py` / `harbor.py` / `webui/server.py` 仍用 `resolve_echo_reasoning`，
+不扩散改动）。
+
+**为什么是值对象而不是直接传 `llm`**：`TurnHistory` 从不调主模型，它只读这四个
+标量；传 provider 会新增一个用不上的依赖，并把「组合根解析一次」下沉到深层。
+四个标量又永远同源、同传，所以收成一个值对象，而不是四个参数。
 
 - 有 `llm.context_window` 属性（provider 适配器从 `ModelEntry` 透出，形态同
   `providers/llm.py:314` 的 `echo_reasoning` property）→ 用它，`declared=True`。
-- 否则 → `(1_000_000, 128_000, False)`，并在 `context.llm_summary.yield`
-  事件里带 `window_declared=False`，让「默认 1M」在 trace 里可见而不是静默。
+- 否则 → `(1_000_000, 128_000, False)`，并在 `context.llm_summary.{error,
+  invalid,yield}` 三个事件里都带 `window_declared=False`，让「默认 1M」在 trace
+  里可见而不是静默（字段清单见 Step 3 第 4 项）。
 
 > 缺省 1M 是**乐观假设**：真跑在 128k 端点上会先撞 400，再由既有的
 > `shrink_view(0.7)` 硬门救回来（`turn_history.py:208`）。这条兜底必须保留，
@@ -211,24 +230,30 @@ provider 直接 400。而 `summarize_history` 的异常处理是
 那是架构级改动，不在本次范围。本方案不动 `conversation.messages` 的原文语义，
 所以「全量」= 无界，**只能读增量，缓存 miss 只能接受**。
 
-#### 2.4.5 结论：保留增量，只做三处简化
+#### 2.4.5 结论：保留增量，只做两处简化
 
-既然增量是必需的，本方案对 `summary.py` 的改动收缩为：
+既然增量是必需的，本方案对 `summary.py` 的改动收缩为**两处**（外加一个只确认、
+不改代码的前提）：
 
-1. **确认 `SUMMARIZER_SYSTEM` 是常量**（它已经是，`summary.py:44` 附近）。
-   只要 `previous_summary` 参与输入，它就必须排在 history 之前（否则 summarizer
-   会把它当成待摘要的内容），所以缓存 miss 无法避免。能做的是让
-   `[system]` 这一段稳定命中——它本来就稳定，**本项无需改动，只是确认**。
-
-2. **`SUMMARIZER_INTEGRATION_ADDENDUM` 折进 `SUMMARIZER_SYSTEM`**。
+1. **`SUMMARIZER_INTEGRATION_ADDENDUM` 折进 `SUMMARIZER_SYSTEM`**。
    现状是「有 previous_summary 时把 addendum 拼到 instruction 末尾」
    （`summary.py:194-195`），导致 instruction 有两种形态。折进 system 后
    instruction 恒为常量，少一个分支。
 
-3. **删 `novel` 过滤与零调用快路径**（`summary.py:340-350`）。
-   它只在「segment 里全是已保留的 user 消息」时省一次调用，代价是一个额外分支
-   和 `preserve_pool` 与 `segment` 的分离。删掉后 `preserve_pool = segment`，
-   逻辑线性化。省下的调用极少（segment 为空本身罕见）。
+2. **删 `novel` 过滤与零调用快路径**（`summary.py:340-350`）。
+   它只在「segment 里全是已保留的 user 消息」时省一次调用，代价是一个额外分支。
+   删掉后逻辑线性化。省下的调用极少（segment 为空本身罕见）。
+
+   > **实施修正**：初稿还写了「删掉后 `preserve_pool = segment`」，**这是错的**。
+   > 快照是摘要文本，不是逐字记录，所以上一次压缩保留的 user 消息**不在**快照里；
+   > 一旦 `preserve_pool` 只扫 segment，这些消息在第二次压缩时会被静默丢弃
+   > （`test_verbatim_users_survive_a_second_compaction` 就是守这个的）。
+   > 因此 `preserve_pool` **继续扫全历史**，只删 `novel` 分支。
+
+**只确认、不改代码**：`SUMMARIZER_SYSTEM` 已经是常量（`summary.py:44` 附近）。
+只要 `previous_summary` 参与输入，它就必须排在 history 之前（否则 summarizer
+会把它当成待摘要的内容），所以缓存 miss 无法避免。能做的是让 `[system]`
+这一段稳定命中——它本来就稳定，故本项仅作前提记录，不计入改动。
 
 **保留不动**：`boundary`、`previous_summary`、`coverage_boundary`、
 `_tail_start`、跨轮持久化。这些是有界性的实现，不是包袱。
@@ -240,7 +265,7 @@ provider 直接 400。而 `summarize_history` 的异常处理是
 | 摘要输入 | 不变（增量） |
 | 摘要输入有界性 | 不变（恒 ≤ L） |
 | 缓存 | 不变（miss，但 system 段稳定） |
-| `summary.py` 分支数 | −2（addendum 分支、novel 分支） |
+| `summary.py` 分支数 | −1（addendum 分支、novel 分支） |
 | 代码行数 | 约 −40（不是初稿说的 −180） |
 
 **本方案的主要价值回到 §2.1–2.3 的预算改造**（窗口 × 70%），而不是摘要重写。
@@ -351,17 +376,29 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
 或 `tail` 本身就超过阈值 → 压完仍超 → 下一轮再压 → 无限。60k 下这很现实，
 610k 下几乎不可能。
 
-**建议加一道廉价保险**（Step 2 第 7 项，约 10 行）：`TurnHistory` 记
-`_compacted_at_size`，若本次压缩后 `size(view) >= limit` 且
-`size(view) >= _compacted_at_size`（压不动了），则跳过压缩并打
-`context.compaction.stalled` 事件，交给 400 硬门兜底。它只在「压了也没用」时
-停手，不会误伤正常的高频压缩。
+**建议加一道廉价保险**（Step 2 第 7 项，约 10 行）。状态转移必须定准，否则会
+误伤正常的高频压缩：
+
+- `_compacted_at_size: int | None` 存的是**压缩前**的视图尺寸（`compacted_from`），
+  不是压缩后的。
+- 只在「压缩后仍 `>= limit`」时才写入它；压缩成功降到 `limit` 以下时置 `None`。
+  这样「压得动」的压缩永远不会留下状态。
+- 判断时机在**调用策略之前**（`refresh_view` 开头）：若
+  `_compacted_at_size is not None and size >= limit and size >= _compacted_at_size`，
+  说明上次从同样大的视图压过、压完仍超阈值，而视图又长回了那个尺寸——再压一次
+  只会重写同一个超标的 `leading`/`tail`，于是跳过压缩并打
+  `context.compaction.stalled`（字段 `size` / `limit` / `previous_size`），交给
+  400 硬门兜底。
+- `force_budget is not None`（400 硬门）时**不跳过**：那条路径必须尝试收缩。
+
+它只在「压了也没用」时停手，不会误伤正常的高频压缩。
 
 ---
 
 ## 3. 实施步骤
 
-四个可独立验证的提交（Step 4 已取消），顺序不可颠倒（后一步依赖前一步的类型）。
+五个可独立验证的提交（Step 4 已取消，Step 6 为 §5 追加方案），顺序不可颠倒
+（后一步依赖前一步的类型）。
 
 ### Step 1 — 模型窗口进目录（无行为变化）
 
@@ -373,6 +410,13 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
 4. `runtime_config.py`：加 `DEFAULT_CONTEXT_WINDOW` / `DEFAULT_MAX_OUTPUT` /
    `resolve_context_window`，加进 `__all__`。
 5. `model.json`：给 `main` 补 `context_window: 1000000`、`max_output: 128000`。
+6. **透传接线**（漏了这步，`model.json` 的声明永远到不了 `llm`，运行时一直走
+   缺省 1M）：实例化 `OpenAICompatibleLLM` 时把目录字段传进去。生产路径是
+   `webui/turn_context.py:75` `resolve_turn`：
+   `OpenAICompatibleLLM(config=runtime, echo_reasoning=entry.echo_reasoning,
+   context_window=entry.context_window, max_output=entry.max_output)`。
+   `run_agent.py:50` 与 `integrations/harbor.py:58` 不经目录，保持不传（走缺省，
+   由 `window_declared=False` 在 trace 里暴露）。
 
 验证：`pytest tests/test_model_catalog.py`。
 
@@ -383,32 +427,43 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
    `ContextGenome.context_budget` 默认改 `None`。
 2. `loader.py:207` `_context_genome`：`context_budget` 改为「缺省 None，给了才
    校验正整数」，并在给了的时候 `logger.warning` 弃用提示。
-3. `metrics.py` `ViewBudget.for_context`：新增 `context_window` / `max_output`
-   关键字参数，按 §2.3 公式算 `limit`；`context.context_budget` 非 None 时优先。
-4. `turn_history.py`：`__init__` 加 `context_window` / `max_output` 参数；
-   `_budget()` 把两者传进 `ViewBudget.for_context`。
-5. `loop.py:102-104`：`TurnHistory(...)` 传
-   `*resolve_context_window(self.llm)` 的前两项。
+3. `metrics.py` `ViewBudget.for_context`：新增 `context_window` / `max_output` /
+   `window_declared` 关键字参数，按 §2.3 公式算 `limit`；`context.context_budget`
+   非 None 时优先（`source="explicit"`，否则 `source="window"`）。三个来源字段
+   存在 `ViewBudget` 上，供 Step 3 的 trace 事件读取。
+4. `turn_history.py`：`__init__` 收**一个值对象** `endpoint: EndpointFacts`
+   （不是四个标量，也不是主 `llm`——它从不调主模型，拿 provider 只会多一个
+   用不上的依赖）；`_budget()` 把 `endpoint` 的四个字段传进
+   `ViewBudget.for_context`。
+5. `loop.py:102-104`：`TurnHistory(..., endpoint=EndpointFacts.resolve(self.llm))`
+   ——解析仍在组合根做一次，`loop.py` 不再 import 两个 `resolve_*`。
 6. `view.py:23` `apply_context_strategy`：`:68-69` 的 `budget is None` 兜底
    （`ViewBudget.for_context(context)`）需要窗口才能算。两条路：
    (a) 从 `**options` 取 `context_window` / `max_output` 传进 `for_context`；
    (b) 删掉兜底，把 `budget` 收成必填。
    **推荐 (b)**——`TurnHistory` 是唯一生产调用方（`turn_history.py:121`），
    测试直接传 `ViewBudget` 更明确，也避免「窗口」从两个入口渗进 view 层。
-7. 防抖保险（§2.9）：`TurnHistory` 加 `_compacted_at_size: int | None`；
-   `refresh_view` 在调用策略前判断「上次压完仍超阈值且尺寸没降」→ 直接返回
-   当前 view 并打 `context.compaction.stalled` 事件（字段：`size`、`limit`、
-   `previous_size`）。约 10 行，无新基因。
+7. 防抖保险（§2.9）：`TurnHistory` 加 `_compacted_at_size: int | None`，存
+   **压缩前**尺寸，且只在「压缩后仍 `>= limit`」时写入、降到 `limit` 以下时置
+   `None`；`refresh_view` 在调用策略前判断「上次压完仍超阈值且尺寸没降」→ 直接
+   返回当前 view 并打 `context.compaction.stalled` 事件（字段：`size`、`limit`、
+   `previous_size`）；`force_budget` 非 None 时不跳过。约 10 行，无新基因。
 
 验证：`pytest tests/agent/test_context_gates.py -k ViewBudget`。
 
-### Step 3 — 摘要机制：只做两处零风险简化（**不删增量**）
+### Step 3 — 摘要机制：两处简化 + cap 参数与 trace 字段（**不删增量**）
+
+**3a 两处零风险简化**（对应 §2.4.5）：
 
 1. `summary.py:84` `SUMMARIZER_INTEGRATION_ADDENDUM` 折进 `SUMMARIZER_SYSTEM`，
    删掉 `:194-195` 的「有 previous_summary 时拼 addendum」分支。
    效果：instruction 恒为常量，少一个分支。
-2. `summary.py:340-350`：删 `novel` 过滤与零调用快路径，`preserve_pool = segment`。
-   效果：逻辑线性化，少一个分支。
+2. `summary.py:340-350`：删 `novel` 过滤与零调用快路径。
+   效果：逻辑线性化，少一个分支。**`preserve_pool` 仍扫全历史**（见 §2.4.5 的
+   实施修正：快照不是逐字记录，只扫 segment 会丢 user 消息）。
+
+**3b 两处配套改动**（不属于简化，随 §2.6 与 §4 观测点一起落地）：
+
 3. `summary.py:355` 折叠重试的触发条件改用 §2.6 的 `cap_chars`：
    `summarize_history` 新增参数 `summarizer_input_cap_chars: int | None = None`，
    None 时回落到模块常量 `DEFAULT_SUMMARIZER_INPUT_CAP_CHARS`（保持现有测试兼容）；
@@ -422,7 +477,9 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
 `Conversation.summary` / `summary_boundary` 跨轮持久化、`webui/sessions.py` 的
 落盘与恢复。这些是「摘要输入有界」的实现（§2.4.3），删了第 2 次压缩就超窗。
 
-验证：`pytest tests/agent/test_context_gates.py`（应全绿，无预期失败）。
+验证：`pytest tests/agent/test_context_gates.py`。Step 3 本身不引入预期失败；
+但 §5.4 要改的两个 `summary_reasoning_effort` 默认值断言（`"none"` → `"low"`）
+属于 Step 6，在 Step 6 落地前这两个测试仍按 `"none"` 通过。
 
 ### Step 4 — （已取消）
 
@@ -438,13 +495,37 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
    减少误导（`turn_fold` 策略本就不读预算）。
 3. `harnesses/terminal-v1.yaml`：**保留** `context_budget: 60000`，加注释
    `# 弃用键的逃生舱用法：benchmark 观测旋钮，故意调小以便单任务触发多次压缩`。
-   这是全仓唯一保留该键的地方。
+   这是生产 harness 中唯一保留该键的地方；`harnesses/archived/*` 是历史记录，
+   原样保留（不参与生产解析，也不回改）。
 4. `docs/llm-summary-frequency-plan.md:92`：把「128k 上下文（非 100 万）」改为
    「1M 上下文」，并注明该处原为笔误；同时说明 60k 是观测旋钮。
 5. `docs/runtime-config-vs-harness-and-turn-assembly-1126.md`：在 §1 判据表补一行
    「模型窗口 → `model.json`（端点事实）；压缩比例 → `schema.py` 常量（全局策略）」。
 
 验证：`pytest tests/agent/test_context_gates.py -k TB4Harness`；`python -m agent_runtime.harness` 类加载自检（若存在）。
+
+### Step 6 — 摘要器 thinking 与思考强度（§5 追加方案）
+
+1. `providers/factory.py:24` `_cached_summarizer`：`echo_reasoning=False` → `True`，
+   并把 `:22-23` 的注释改写为「摘要器以 low 强度思考，且需要主循环的 thinking
+   作为输入」（原注释「pin it off」与改动矛盾）。
+2. `webui/turn_context.py:44` `_summarizer_factory`：同样 `False` → `True`，注释
+   同步改写。**这是第二处构造摘要器的地方，§5.1 初稿漏了它**。
+3. `harness/schema.py:145` `DEFAULT_SUMMARY_REASONING_EFFORT`：`"none"` → `"low"`。
+4. §5.3 字符统计口径：`summarize_history` 新增 `summarizer_echo_reasoning: bool |
+   None = None` 参数，`count = summarizer_echo_reasoning if ... is not None else
+   echo_reasoning`；`strategies.py` 传入摘要器自己的回放策略
+   （`getattr(request.summarizer, "echo_reasoning", None)`）。否则「主模型 OpenAI
+   （不回放）+ 摘要器 deepseek（回放）」会漏算 reasoning 字符。
+5. §5.4 `_validate_summary` 补 `finish_reason == "length"` 拒绝：摘要器开 low
+   思考后 thinking 与正文共用 `max_tokens`，被截断的摘要仍可能通过字符数校验。
+   签名加 `finish_reason: str | None = None`，`summarize_history` 传入
+   `last_finish_reason`。
+6. §5.4 测试与注释：`tests/agent/test_context_gates.py:1097-1104`、
+   `tests/agent/test_context.py:503-510` 的 `"none"` 断言改 `"low"`（测试名同步
+   改名 `..._defaults_to_low`）。
+
+验证：`pytest tests/agent/test_context.py tests/agent/test_context_gates.py`。
 
 ---
 
@@ -469,14 +550,19 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
 ## 5. 摘要器 thinking 与思考强度（2026-11 补充）
 
 > 本节是**追加方案**，与 §2.4「摘要保持增量」不冲突：增量决定「读哪段」，
-> 本节决定「读到的 thinking 要不要发、摘要器自己要不要思考」。仍未改代码。
+> 本节决定「读到的 thinking 要不要发、摘要器自己要不要思考」。实施步骤见 Step 6。
 
 ### 5.1 两处改动
 
 | # | 改动 | 位置 | 现状 → 目标 |
 |---|---|---|---|
 | 1 | 摘要器回放 thinking | `providers/factory.py:24` `_cached_summarizer` | `echo_reasoning=False` → `True` |
+| 1b | 摘要器回放 thinking（WebUI 路径） | `webui/turn_context.py:44` `_summarizer_factory` | `echo_reasoning=False` → `True` |
 | 2 | 摘要器思考强度 | `harness/schema.py:145` `DEFAULT_SUMMARY_REASONING_EFFORT` | `"none"` → `"low"` |
+
+> 改动 1 有**两处**构造点：`providers/factory.py` 是 agent 层的默认工厂，
+> `webui/turn_context.py` 是 WebUI 每 turn 自建的工厂。只改前者，WebUI 跑起来
+> 仍然不回放 thinking。
 
 改动 1 的效果：`_generate_summary` 把 segment 交给 `model.chat()` 后，
 `_project_messages_for_wire(messages, echo=True)` **不再** `pop("reasoning_content")`

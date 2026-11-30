@@ -24,6 +24,7 @@ from agent_runtime.agent.context import (
     request_view_size,
 )
 from agent_runtime.harness import ContextGenome
+from agent_runtime.runtime_config import EndpointFacts
 
 logger = logging.getLogger(__name__)
 
@@ -69,15 +70,22 @@ class TurnHistory:
 
     def __init__(self, conversation: Conversation, *,
                  summarizer: Any = None,
-                 echo_reasoning: bool) -> None:
+                 endpoint: EndpointFacts) -> None:
         self.conversation = conversation
         self.view: list[dict[str, Any]] = list(conversation.messages)
         # Explicit summarizer (provider object or lazy factory); when omitted,
         # the context layer's context-local default applies.
         self.summarizer = summarizer
-        # Resolved once by the composition root (loop/turn factory) from the
-        # provider's own endpoint: the budget layer never re-derives it.
-        self.echo_reasoning = echo_reasoning
+        # Endpoint facts resolved once by the composition root from the
+        # provider's own catalog entry: the budget layer never re-derives them,
+        # and this object never calls the main model.
+        self.endpoint = endpoint
+        # Size of the view the last compaction started from.  If a compaction
+        # could not get under the limit and the view has since grown back to at
+        # least that size, compacting again rewrites the same oversized
+        # leading block/verbatim tail: skip and let the provider's 400 plus
+        # ``shrink_view`` be the backstop.
+        self._compacted_at_size: int | None = None
         # Cross-turn compaction state.  A new turn starts from the full
         # history, so without this seed the previous snapshot would be rebuilt
         # from scratch every turn; ``summary_boundary`` is where that snapshot
@@ -117,9 +125,13 @@ class TurnHistory:
 
     def _budget(self, context: ContextGenome,
                 anchor: tuple[int, int, int] | None) -> ViewBudget:
-        """The one valuation of this view: genome budget + echo policy."""
-        return ViewBudget.for_context(context, anchor=anchor,
-                                      echo_reasoning=self.echo_reasoning)
+        """The one valuation of this view: genome budget + endpoint facts."""
+        return ViewBudget.for_context(
+            context, anchor=anchor,
+            echo_reasoning=self.endpoint.echo_reasoning,
+            context_window=self.endpoint.context_window,
+            max_output=self.endpoint.max_output,
+            window_declared=self.endpoint.window_declared)
 
     def record_usage(self, prompt_tokens: int,
                      completion_tokens: int = 0,
@@ -138,7 +150,8 @@ class TurnHistory:
         self._main_cached_tokens += int(cached_tokens or 0)
         if prompt_tokens > 0:
             self._usage_anchor = (prompt_tokens, len(self.view),
-                                  total_chars(self.view, self.echo_reasoning))
+                                  total_chars(self.view,
+                                              self.endpoint.echo_reasoning))
 
     def record_summarizer_usage(self, prompt_tokens: int,
                                 completion_tokens: int = 0) -> None:
@@ -175,12 +188,25 @@ class TurnHistory:
         working budget so the strategy must compact below the size the
         provider just rejected.
         """
+        budget = self._budget(context, self._usage_anchor)
+        size = budget.size(self.view)
+        if (force_budget is None and self._compacted_at_size is not None
+                and size >= budget.limit
+                and size >= self._compacted_at_size):
+            # The last compaction could not shrink the view below the limit, and
+            # the view is already as large again: nothing to gain by retrying.
+            if trace is not None:
+                trace.emit("context.compaction.stalled", iteration,
+                           size=size, limit=budget.limit,
+                           previous_size=self._compacted_at_size)
+            return
+        compacted_from = size
         new_view = await apply_context_strategy(
             self.messages, context, compact_messages=self.view,
             trace=trace, iteration=iteration,
             boundary=self._summary_boundary,
             previous_summary=self._previous_summary,
-            budget=self._budget(context, self._usage_anchor),
+            budget=budget,
             force_budget=force_budget,
             summarizer=self.summarizer,
             usage_sink=self.record_summarizer_usage)
@@ -191,6 +217,12 @@ class TurnHistory:
                 self._usage_anchor = None
             old_summary = self._previous_summary
             self.view = new_view
+            # Only a compaction that stayed over the limit can stall; remember
+            # what it started from to tell "no more progress" from "grew again".
+            self._compacted_at_size = (
+                compacted_from if request_view_size(
+                    self.view, self._budget(context, None)) >= budget.limit
+                else None)
             new_summary = extract_summary(new_view)
             # Advance only on a genuinely new snapshot: advancing on no-op
             # refreshes would chase ``len(messages)``, leaving later

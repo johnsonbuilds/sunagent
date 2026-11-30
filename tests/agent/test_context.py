@@ -16,6 +16,7 @@ from agent_runtime.agent.context import (
     compact_observations,
     register_context_strategy,
     summarize_history,
+    total_chars,
 )
 from agent_runtime.agent.runtime_message import is_runtime_user_message
 from agent_runtime.harness import DEFAULT_CONTEXT_BUDGET, ContextGenome
@@ -345,20 +346,23 @@ class ApplyContextStrategyTests(unittest.IsolatedAsyncioTestCase):
         messages = build_rounds(3, 100)
 
         self.assertIs(await apply_context_strategy(
-            messages, ContextGenome(strategy="full_history")), messages)
+            messages, ContextGenome(strategy="full_history"),
+            budget=ViewBudget(limit=10 ** 9)), messages)
 
     async def test_compact_strategy_is_routed(self) -> None:
         messages = build_rounds(20, 5_000)
 
         result = await apply_context_strategy(
             messages, ContextGenome(strategy="compact_observations",
-                                   context_budget=10_000, window_rounds=6))
+                                   context_budget=10_000, window_rounds=6),
+            budget=ViewBudget(limit=10_000))
 
         self.assertIn("observation compacted", result[3]["content"])
 
     async def test_unknown_strategy_is_rejected(self) -> None:
         with self.assertRaisesRegex(ValueError, "unknown context strategy"):
-            await apply_context_strategy([], ContextGenome(strategy="summarize"))
+            await apply_context_strategy([], ContextGenome(strategy="summarize"),
+                                         budget=ViewBudget(limit=1))
 
     async def test_registered_strategy_is_dispatched(self) -> None:
         seen: list[ViewBudget] = []
@@ -371,19 +375,24 @@ class ApplyContextStrategyTests(unittest.IsolatedAsyncioTestCase):
             register_context_strategy("custom", custom, budget_gated=False)
             result = await apply_context_strategy(
                 [{"role": "user", "content": "x"}],
-                ContextGenome(strategy="custom", context_budget=100))
+                ContextGenome(strategy="custom", context_budget=100),
+                budget=ViewBudget(limit=100))
 
         self.assertEqual(result, [{"role": "user", "content": "custom view"}])
         # The handler receives the whole valuation, not loose knobs.
-        self.assertEqual(seen, [ViewBudget(limit=100, unit="chars",
-                                           echo_reasoning=True)])
+        self.assertEqual(seen, [ViewBudget(limit=100)])
 
 
 class FakeSummaryLLM:
     def __init__(self, summary: str | None = None,
-                 *, error: Exception | None = None) -> None:
+                 *, error: Exception | None = None,
+                 finish_reason: str | None = None,
+                 summary_sequence: list[str] | None = None) -> None:
         self.error = error
+        self.finish_reason = finish_reason
+        self.summary_sequence = summary_sequence
         self.call_count = 0
+        self.calls: list[list[dict[str, Any]]] = []
         if summary is not None:
             self.summary = summary
         else:
@@ -404,10 +413,16 @@ class FakeSummaryLLM:
                    tools: list[dict[str, Any]] | None = None,
                    **request_kwargs: Any) -> dict[str, Any]:
         self.call_count += 1
+        self.calls.append(list(messages))
         if self.error is not None:
             raise self.error
         self.last_request_kwargs = dict(request_kwargs)
-        return {"content": self.summary, "tool_calls": []}
+        content = self.summary
+        if self.summary_sequence is not None:
+            index = min(self.call_count, len(self.summary_sequence)) - 1
+            content = self.summary_sequence[index]
+        return {"content": content, "tool_calls": [],
+                "finish_reason": self.finish_reason}
 
 
 class SummarizeHistoryTests(unittest.IsolatedAsyncioTestCase):
@@ -500,14 +515,14 @@ class SummarizeHistoryTests(unittest.IsolatedAsyncioTestCase):
                          "none")
         self.assertEqual(llm.last_request_kwargs.get("max_tokens"), 4_096)
 
-    async def test_summary_reasoning_effort_defaults_to_none(self) -> None:
+    async def test_summary_reasoning_effort_defaults_to_low(self) -> None:
         messages = build_rounds(10, 5_000)
         llm = FakeSummaryLLM()
         await summarize_history(messages, budget=1_000, tail_rounds=2, llm=llm)
 
-        # Summarizing is mechanical: thinking is off unless a harness opts in.
+        # Summarizing gets minimal thinking unless the harness overrides it.
         self.assertEqual(llm.last_request_kwargs.get("reasoning_effort"),
-                         "none")
+                         "low")
 
     async def test_summary_reasoning_effort_can_be_omitted(self) -> None:
         messages = build_rounds(10, 5_000)
@@ -518,6 +533,69 @@ class SummarizeHistoryTests(unittest.IsolatedAsyncioTestCase):
         # Thinking-only endpoints reject the parameter, so null omits it.
         self.assertNotIn("reasoning_effort", llm.last_request_kwargs)
 
+    async def test_truncated_summary_is_rejected(self) -> None:
+        # ``finish_reason="length"`` means the snapshot lost its later
+        # sections even when the text still looks well-formed.
+        messages = build_rounds(10, 5_000)
+        llm = FakeSummaryLLM(finish_reason="length")
+        result = await summarize_history(messages, budget=1_000, tail_rounds=2,
+                                         llm=llm)
+
+        self.assertEqual(llm.call_count, 2)
+        self.assertIn("observation compacted", result[3]["content"])
+
+    async def test_summarizer_input_cap_chars_bounds_the_retry(self) -> None:
+        messages = build_rounds(20, 5_000)
+        # First attempt invalid, second valid: the retry is the capped one.
+        llm = FakeSummaryLLM(summary_sequence=["", FakeSummaryLLM().summary])
+        await summarize_history(messages, budget=1_000, tail_rounds=2, llm=llm)
+        uncapped = total_chars(llm.calls[1], True)
+        # Under the 150k default this segment is small enough to pass whole.
+        self.assertEqual(uncapped, total_chars(llm.calls[0], True))
+
+        llm = FakeSummaryLLM(summary_sequence=["", FakeSummaryLLM().summary])
+        await summarize_history(messages, budget=1_000, tail_rounds=2, llm=llm,
+                                summarizer_input_cap_chars=2_000)
+
+        self.assertLess(total_chars(llm.calls[1], True), uncapped)
+
+    async def test_summarizer_echo_policy_sizes_the_input(self) -> None:
+        # The summarizer may be a different endpoint than the main model, so
+        # its own replay policy has to size the segment it is charged for.
+        messages = build_rounds(10, 5_000)
+        for message in messages:
+            if message["role"] == "assistant":
+                message["reasoning_content"] = "r" * 1_000
+        sizes: dict[bool, int] = {}
+        for echo in (False, True):
+            trace = _RecordingTrace()
+            await summarize_history(
+                messages, budget=1_000, tail_rounds=2, trace=trace,
+                llm=FakeSummaryLLM(summary=""),  # invalid: reports the size
+                echo_reasoning=True, summarizer_echo_reasoning=echo)
+            name, data = trace.events[0]
+            self.assertEqual(name, "context.llm_summary.invalid")
+            sizes[echo] = data["summarizer_input_chars"]
+
+        self.assertGreater(sizes[True], sizes[False])
+        self.assertEqual((sizes[True] - sizes[False]) % 1_000, 0)
+
+    async def test_budget_provenance_is_echoed_on_the_events(self) -> None:
+        trace = _RecordingTrace()
+        await summarize_history(
+            build_rounds(10, 5_000), budget=1_000, tail_rounds=2,
+            llm=FakeSummaryLLM(), trace=trace,
+            budget_provenance={"context_window": 1_000_000,
+                               "budget_source": "window",
+                               "window_declared": True})
+
+        name, data = trace.events[0]
+        self.assertEqual(name, "context.llm_summary.yield")
+        self.assertEqual(data["budget_limit"], 1_000)
+        self.assertEqual(data["context_window"], 1_000_000)
+        self.assertEqual(data["budget_source"], "window")
+        self.assertTrue(data["window_declared"])
+
 
 class ApplyContextStrategyLLMRoutingTests(unittest.IsolatedAsyncioTestCase):
     async def test_llm_summary_routes_to_summarizer(self) -> None:
@@ -525,12 +603,13 @@ class ApplyContextStrategyLLMRoutingTests(unittest.IsolatedAsyncioTestCase):
         result = await apply_context_strategy(
             messages, ContextGenome(strategy="llm_summary",
                                    context_budget=1_000, summary_tail_rounds=2),
-            summarizer=FakeSummaryLLM())
+            summarizer=FakeSummaryLLM(), budget=ViewBudget(limit=1_000))
         self.assertEqual(sum(1 for m in result if m["role"] == "tool"), 2)
 
     async def test_unknown_strategy_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
-            await apply_context_strategy([], ContextGenome(strategy="bogus"))
+            await apply_context_strategy([], ContextGenome(strategy="bogus"),
+                                         budget=ViewBudget(limit=1))
 
 
 class _RecordingTrace:
@@ -551,7 +630,7 @@ class ContextTimingTests(unittest.IsolatedAsyncioTestCase):
             build_rounds(20, 5_000),
             ContextGenome(strategy="compact_observations",
                           context_budget=10_000, window_rounds=6),
-            trace=trace, iteration=1)
+            trace=trace, iteration=1, budget=ViewBudget(limit=10_000))
 
         name, data = trace.events[0]
         self.assertEqual(name, "context.compact_observations")

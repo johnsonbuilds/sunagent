@@ -60,6 +60,12 @@ class ModelEntry:
     ``reasoning_content`` on the wire; ``None`` leaves it to the model-family
     default in :mod:`agent_runtime.reasoning_echo`.  This entry is the single
     source of truth for that decision — there is no env or runtime override.
+
+    ``context_window`` / ``max_output`` are endpoint facts (tokens), declared
+    here rather than on a harness gene: the compaction budget derives from
+    them, and a budget baked into the agent policy would mis-measure the same
+    harness on a different model.  ``None`` means "not declared" and falls
+    back to :mod:`agent_runtime.runtime_config` defaults.
     """
 
     id: str
@@ -68,6 +74,8 @@ class ModelEntry:
     api_key: str | None
     model_id: str
     echo_reasoning: bool | None = None
+    context_window: int | None = None
+    max_output: int | None = None
 
     def public(self) -> dict[str, str]:
         """The browser-safe view: no endpoint, no secret."""
@@ -140,12 +148,21 @@ def _resolve_secret(value: Any, where: str) -> str:
     return resolved
 
 
+def _optional_positive_int(value: Any, where: str) -> int | None:
+    """``None`` passes through; anything else must be a positive integer."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ModelCatalogError(f"{where} must be a positive integer")
+    return value
+
+
 def _entry_from_dict(data: Any, index: int) -> ModelEntry:
     where = f"models[{index}]"
     if not isinstance(data, dict):
         raise ModelCatalogError(f"{where} must be an object")
     allowed = {"id", "label", "base_url", "api_key", "model_id",
-               "echo_reasoning"}
+               "echo_reasoning", "context_window", "max_output"}
     unknown = set(data) - allowed
     if unknown:
         raise ModelCatalogError(f"unknown {where} keys: {sorted(unknown)}")
@@ -158,6 +175,14 @@ def _entry_from_dict(data: Any, index: int) -> ModelEntry:
     if echo_reasoning is not None and not isinstance(echo_reasoning, bool):
         raise ModelCatalogError(
             f"{where}.echo_reasoning must be a boolean")
+    context_window = _optional_positive_int(data.get("context_window"),
+                                            f"{where}.context_window")
+    max_output = _optional_positive_int(data.get("max_output"),
+                                        f"{where}.max_output")
+    if (context_window is not None and max_output is not None
+            and max_output >= context_window):
+        raise ModelCatalogError(
+            f"{where}.max_output must be smaller than context_window")
     return ModelEntry(
         id=entry_id,
         label=label or entry_id,
@@ -165,6 +190,8 @@ def _entry_from_dict(data: Any, index: int) -> ModelEntry:
         api_key=_resolve_secret(data.get("api_key"), f"{where}.api_key"),
         model_id=model_id,
         echo_reasoning=echo_reasoning,
+        context_window=context_window,
+        max_output=max_output,
     )
 
 

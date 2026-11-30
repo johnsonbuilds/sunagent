@@ -33,6 +33,7 @@
 | 2 | `retry_4xx`（runtime）vs `recovery.llm_errors.invalid_request.max_retries`（harness） | `llm_recovery.py:199-202` 里 `retry_4xx` 把 400/404/422 从 `invalid_request` 改判成 `provider_error`，**直接让 harness 声明的 invalid_request 策略失效** | 这是最隐蔽的越权。该保留（网关把瞬时错误报成 4xx 是端点事实），但必须文档化 + trace 里可见（已在 `_runtime_snapshot` 里，✅） |
 | 3 | `reasoning_effort`（runtime，主模型）vs `context.summary_reasoning_effort`（harness，摘要模型） | 名字近似、语义不同域 | 保持现状即可；改名优先级低（见 §4.8） |
 | 4 | `control.max_iterations`（harness）vs `create_agent_turn(max_iterations=...)`（入参） | 已删除覆盖入参；`harness.control.max_iterations` 是唯一来源 | 行为基因不应逃出 `genes_hash`（见 §4.12） |
+| 5 | 模型窗口（`model.json` 的 `context_window` / `max_output`）vs 压缩比例（`schema.py` 的 `CONTEXT_COMPACT_RATIO`） | 窗口是**端点事实**，比例是**全局策略**；压缩阈值 = `(window - max_output) × ratio` | 窗口进 `model.json`（换模型自动跟随，不破坏横向对比）；比例留 `schema.py` 常量。`context.context_budget` 降为弃用的显式覆盖（加载时告警），见 `docs/context-window-budget-plan.md` |
 
 ### `max_reasoning_chars` 该不该进 `control`？
 

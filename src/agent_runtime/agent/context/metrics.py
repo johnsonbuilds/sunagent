@@ -21,6 +21,12 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
+from agent_runtime.harness.schema import CONTEXT_COMPACT_RATIO
+from agent_runtime.runtime_config import (
+    DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_MAX_OUTPUT,
+)
+
 
 def _message_chars(message: dict[str, Any],
                    echo_reasoning: bool = True) -> int:
@@ -99,20 +105,44 @@ class ViewBudget:
     unit: str = "chars"
     anchor: tuple[int, int, int] | None = None
     echo_reasoning: bool = True
+    # Provenance of ``limit``, echoed on the compaction events: a mis-sized
+    # budget has to be readable from the trace, not inferred.
+    context_window: int | None = None
+    max_output: int | None = None
+    source: str = "explicit"
+    window_declared: bool = False
 
     @classmethod
     def for_context(cls, context: Any, *,
                     anchor: tuple[int, int, int] | None = None,
-                    echo_reasoning: bool = True) -> "ViewBudget":
+                    echo_reasoning: bool = True,
+                    context_window: int | None = None,
+                    max_output: int | None = None,
+                    window_declared: bool = False) -> "ViewBudget":
         """Read the genome's budget knobs into one valuation.
 
         ``context`` is only duck-typed (``context_budget`` / ``budget_unit``),
         so this module keeps no dependency on the harness layer.  The default
         ``echo_reasoning=True`` deliberately counts every reasoning char:
         callers that know the endpoint drops it pass ``False`` explicitly.
+
+        The limit is ``(context_window - max_output) * CONTEXT_COMPACT_RATIO``
+        unless the deprecated ``context_budget`` gene overrides it: reserving
+        the output budget is what keeps the formula valid on small windows too.
         """
-        return cls(limit=context.context_budget, unit=context.budget_unit,
-                   anchor=anchor, echo_reasoning=echo_reasoning)
+        explicit = getattr(context, "context_budget", None)
+        if explicit is not None:
+            return cls(limit=explicit, unit=context.budget_unit, anchor=anchor,
+                       echo_reasoning=echo_reasoning,
+                       context_window=context_window, max_output=max_output,
+                       source="explicit", window_declared=window_declared)
+        window = context_window or DEFAULT_CONTEXT_WINDOW
+        output = max_output or DEFAULT_MAX_OUTPUT
+        return cls(limit=max(1, int((window - output) * CONTEXT_COMPACT_RATIO)),
+                   unit=context.budget_unit, anchor=anchor,
+                   echo_reasoning=echo_reasoning,
+                   context_window=window, max_output=output,
+                   source="window", window_declared=window_declared)
 
     def with_limit(self, limit: int) -> "ViewBudget":
         return replace(self, limit=limit)

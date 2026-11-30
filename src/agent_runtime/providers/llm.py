@@ -280,6 +280,8 @@ class OpenAICompatibleLLM:
                   model: str | None = None, config: RuntimeConfig | None = None,
                   temperature: float | None = None,
                   echo_reasoning: bool | None = None,
+                  context_window: int | None = None,
+                  max_output: int | None = None,
                   **client_kwargs: Any) -> None:
         try:
             from openai import AsyncOpenAI
@@ -304,6 +306,10 @@ class OpenAICompatibleLLM:
         self.temperature = self._config.temperature
         # Catalog override; ``None`` falls back to the family default.
         self._echo_reasoning = echo_reasoning
+        # Catalog-declared endpoint facts; ``None`` falls back to the
+        # runtime_config defaults when the budget is derived.
+        self._context_window = context_window
+        self._max_output = max_output
         self.client = AsyncOpenAI(api_key=self._config.api_key, base_url=self.base_url, **client_kwargs)
 
     @property
@@ -324,6 +330,16 @@ class OpenAICompatibleLLM:
         from agent_runtime.reasoning_echo import derives_echo_reasoning
 
         return derives_echo_reasoning(self.model, self.base_url)
+
+    @property
+    def context_window(self) -> int | None:
+        """Endpoint context window in tokens, or ``None`` when undeclared."""
+        return self._context_window
+
+    @property
+    def max_output(self) -> int | None:
+        """Endpoint max output in tokens, or ``None`` when undeclared."""
+        return self._max_output
 
     async def chat(self, messages: Sequence[dict[str, Any]],
                    tools: list[dict[str, Any]] | None = None,

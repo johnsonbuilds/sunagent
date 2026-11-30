@@ -22,7 +22,7 @@ from agent_runtime.agent.runtime_message import runtime_user_message
 from agent_runtime.agent.turn_history import Conversation, TurnHistory
 from agent_runtime.harness import HarnessSpec, ContextGenome, from_dict
 from agent_runtime.providers.llm import ContextWindowExceededError
-from agent_runtime.runtime_config import RuntimeConfig
+from agent_runtime.runtime_config import EndpointFacts, RuntimeConfig
 
 _RUNTIME = RuntimeConfig(model="m", base_url=None)
 
@@ -77,7 +77,7 @@ def make_history(messages: list[dict[str, Any]], *,
     conversation = Conversation()
     conversation.messages.extend(messages)
     return TurnHistory(conversation, summarizer=summarizer,
-                       echo_reasoning=echo_reasoning)
+                       endpoint=EndpointFacts(echo_reasoning=echo_reasoning))
 
 
 class FakeSummaryLLM:
@@ -141,6 +141,41 @@ class ViewBudgetTests(unittest.TestCase):
         self.assertEqual((budget.limit, budget.unit), (60_000, "tokens"))
         self.assertEqual(budget.anchor, (100, 2, 400))
         self.assertFalse(budget.echo_reasoning)
+
+    def test_limit_derives_from_the_declared_window(self) -> None:
+        budget = ViewBudget.for_context(
+            ContextGenome(budget_unit="tokens"),
+            context_window=1_000_000, max_output=128_000,
+            window_declared=True)
+
+        # (1M - 128k) * 0.7: the output reserve keeps the formula valid.
+        self.assertEqual(budget.limit, 610_400)
+        self.assertEqual((budget.context_window, budget.max_output),
+                         (1_000_000, 128_000))
+        self.assertEqual((budget.source, budget.window_declared),
+                         ("window", True))
+
+    def test_small_window_derives_a_smaller_limit(self) -> None:
+        budget = ViewBudget.for_context(
+            ContextGenome(budget_unit="tokens"),
+            context_window=128_000, max_output=16_000)
+
+        self.assertEqual(budget.limit, 78_400)
+        self.assertFalse(budget.window_declared)
+
+    def test_undeclared_window_falls_back_to_the_default(self) -> None:
+        budget = ViewBudget.for_context(ContextGenome(budget_unit="tokens"))
+
+        self.assertEqual(budget.limit, 610_400)
+        self.assertEqual(budget.source, "window")
+        self.assertFalse(budget.window_declared)
+
+    def test_explicit_gene_overrides_the_derived_limit(self) -> None:
+        budget = ViewBudget.for_context(
+            ContextGenome(budget_unit="tokens", context_budget=60_000),
+            context_window=1_000_000, max_output=128_000)
+
+        self.assertEqual((budget.limit, budget.source), (60_000, "explicit"))
 
     def test_echo_policy_decides_whether_reasoning_is_sized(self) -> None:
         messages = [{"role": "assistant", "content": "x" * 10,
@@ -393,13 +428,67 @@ class HardGateRecoveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(attempts), 1)
 
 
+class CompactionStallTests(unittest.IsolatedAsyncioTestCase):
+    """A compaction that cannot get under the limit must not be retried."""
+
+    async def test_stalled_compaction_is_skipped_and_reported(self) -> None:
+        # A snapshot larger than the budget: compaction runs, the view stays
+        # over the limit, and retrying would rewrite the same oversized block.
+        oversized = valid_summary() + "\n" + "y" * 2_000
+        llm = FakeSummaryLLM(summary=oversized)
+        history = make_history(build_rounds(4, tool_chars=1_000),
+                               summarizer=llm)
+        genome = ContextGenome(strategy="llm_summary", context_budget=1_000,
+                               summary_tail_rounds=1)
+        trace = _RecordingTrace()
+
+        await history.refresh_view(genome, trace=trace)
+        self.assertEqual(llm.call_count, 1)
+        self.assertIsNotNone(history._compacted_at_size)
+
+        # Grow the view back to at least the size the stalled pass started
+        # from: nothing has changed, so the next refresh must not re-summarize.
+        for message in build_rounds(4, tool_chars=1_000)[2:]:
+            history.append(message)
+        await history.refresh_view(genome, trace=trace)
+
+        self.assertEqual(llm.call_count, 1)
+        self.assertIn("context.compaction.stalled",
+                      [name for name, _ in trace.events])
+
+    async def test_forced_budget_bypasses_the_stall_guard(self) -> None:
+        # The hard gate knows the provider rejected the view: it must be able
+        # to shrink even when the last compaction stalled.
+        oversized = valid_summary() + "\n" + "y" * 2_000
+        llm = FakeSummaryLLM(summary=oversized)
+        history = make_history(build_rounds(4, tool_chars=1_000),
+                               summarizer=llm)
+        genome = ContextGenome(strategy="llm_summary", context_budget=1_000,
+                               summary_tail_rounds=1)
+
+        await history.refresh_view(genome)
+        for message in build_rounds(4, tool_chars=1_000)[2:]:
+            history.append(message)
+        await history.refresh_view(genome, force_budget=500)
+
+        self.assertEqual(llm.call_count, 2)
+
+
+class _RecordingTrace:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict]] = []
+
+    def emit(self, event_type: str, iteration: int = 0, **data) -> None:
+        self.events.append((event_type, data))
+
+
 class TurnHistoryAnchorTests(unittest.IsolatedAsyncioTestCase):
     async def test_record_usage_and_boundary(self) -> None:
         conversation = Conversation()
         conversation.messages.extend(build_rounds(3, tool_chars=50))
         llm = FakeSummaryLLM()
         history = TurnHistory(conversation, summarizer=llm,
-                              echo_reasoning=True)
+                              endpoint=EndpointFacts(echo_reasoning=True))
         history.record_usage(5_000)
         anchor = history.usage_anchor
         assert anchor is not None
@@ -503,20 +592,20 @@ class SummaryCoverageTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("pivot to task B", fed)
         self.assertIn("one more thing", fed)
 
-    async def test_all_preserved_segment_reuses_snapshot(self) -> None:
-        # Segment holds only verbatim-kept users: no novel content, so the
-        # previous snapshot is carried forward with zero LLM calls.
+    async def test_all_preserved_segment_still_summarizes(self) -> None:
+        # Segment holds only verbatim-kept users.  The zero-call fast path is
+        # gone, so the summarizer runs once and the snapshot is carried
+        # forward through it; the preserved user still rides the view.
         messages = build_rounds(4, tool_chars=50, mid_users=["U1"])
         llm = FakeSummaryLLM()
         view = await summarize_history(messages, budget=1, tail_rounds=3,
                                        boundary=4,
                                        previous_summary=valid_summary("OLD"),
                                        llm=llm)
-        self.assertEqual(llm.call_count, 0)
+        self.assertEqual(llm.call_count, 1)
         contents = [str(m.get("content", "")) for m in view]
         self.assertIn("U1", contents)
-        self.assertTrue(any(c.startswith(SUMMARY_PREFIX) and "OLD" in c
-                            for c in contents))
+        self.assertTrue(any(c.startswith(SUMMARY_PREFIX) for c in contents))
 
 
 class StreamUsageTests(unittest.IsolatedAsyncioTestCase):
@@ -566,7 +655,7 @@ class AnchorLifecycleTests(unittest.IsolatedAsyncioTestCase):
         # refresh drops it until the next billed response re-anchors.
         conversation = Conversation()
         conversation.messages.extend(build_rounds(3, tool_chars=5_000))
-        history = TurnHistory(conversation, echo_reasoning=True)
+        history = TurnHistory(conversation, endpoint=EndpointFacts(echo_reasoning=True))
         history.record_usage(5_000)
         self.assertIsNotNone(history.usage_anchor)
         genome = ContextGenome(strategy="compact_observations",
@@ -578,7 +667,7 @@ class AnchorLifecycleTests(unittest.IsolatedAsyncioTestCase):
     async def test_anchor_kept_without_compaction(self) -> None:
         conversation = Conversation()
         conversation.messages.extend(build_rounds(1, tool_chars=10))
-        history = TurnHistory(conversation, echo_reasoning=True)
+        history = TurnHistory(conversation, endpoint=EndpointFacts(echo_reasoning=True))
         history.record_usage(5_000)
         genome = ContextGenome(strategy="compact_observations",
                               context_budget=10 ** 9)
@@ -619,7 +708,7 @@ class ForceBudgetTests(unittest.IsolatedAsyncioTestCase):
             ContextGenome(strategy="llm_summary",
                          context_budget=10 ** 9),
             compact_messages=messages[:2], force_budget=1,
-            summarizer=llm)
+            budget=ViewBudget(limit=10 ** 9), summarizer=llm)
         self.assertFalse(any(
             str(m.get("content", "")).startswith(SUMMARY_PREFIX)
             for m in result))
@@ -867,7 +956,7 @@ class BoundaryChaseTests(unittest.IsolatedAsyncioTestCase):
                 "content": "x" * chars,
             })
         return TurnHistory(conversation, summarizer=summarizer,
-                           echo_reasoning=True)
+                           endpoint=EndpointFacts(echo_reasoning=True))
 
     async def test_noop_refreshes_do_not_freeze_next_summary(self) -> None:
         class CountingLLM:
@@ -962,7 +1051,7 @@ class CrossTurnSummaryTests(unittest.IsolatedAsyncioTestCase):
         conversation = self._conversation(6, "A")
         llm = self._CountingLLM()
         history = TurnHistory(conversation, summarizer=llm,
-                              echo_reasoning=True)
+                              endpoint=EndpointFacts(echo_reasoning=True))
         await history.refresh_view(genome)
         self.assertEqual(llm.calls, 1)
         self.assertIsNotNone(conversation.summary)
@@ -976,7 +1065,7 @@ class CrossTurnSummaryTests(unittest.IsolatedAsyncioTestCase):
         conversation.messages.extend(self._conversation(4, "B", start=100)
                                      .messages[2:])
         next_turn = TurnHistory(conversation, summarizer=llm,
-                                echo_reasoning=True)
+                                endpoint=EndpointFacts(echo_reasoning=True))
         self.assertEqual(next_turn.summary_boundary, boundary)
         await next_turn.refresh_view(genome)
         self.assertEqual(llm.calls, 2)
@@ -988,12 +1077,13 @@ class CrossTurnSummaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("MARK-A-4", fed)
         self.assertIn("MARK-A-5", fed)
 
-        # A turn that adds no new rounds reuses the snapshot with no call.
+        # A turn that adds no new rounds still re-summarizes: the zero-call
+        # fast path is gone, so the snapshot is rebuilt from the previous one.
         conversation.append({"role": "user", "content": "status?"})
         later = TurnHistory(conversation, summarizer=llm,
-                            echo_reasoning=True)
+                            endpoint=EndpointFacts(echo_reasoning=True))
         await later.refresh_view(genome)
-        self.assertEqual(llm.calls, 2)
+        self.assertEqual(llm.calls, 3)
         self.assertIn("SNAP", " ".join(str(m.get("content", ""))
                                       for m in later.view))
 
@@ -1006,7 +1096,7 @@ class CrossTurnSummaryTests(unittest.IsolatedAsyncioTestCase):
         conversation.summary_boundary = 10_000
         llm = FakeSummaryLLM()
         history = TurnHistory(conversation, summarizer=llm,
-                              echo_reasoning=True)
+                              endpoint=EndpointFacts(echo_reasoning=True))
         self.assertEqual(history.summary_boundary, 0)
         await history.refresh_view(ContextGenome(
             strategy="llm_summary", context_budget=1, summary_tail_rounds=2))
@@ -1094,14 +1184,14 @@ class TB4HarnessTests(unittest.TestCase):
         spec = from_dict({"context": {"summary_reasoning_effort": "none"}})
         self.assertEqual(spec.context.summary_reasoning_effort, "none")
 
-    def test_summary_reasoning_effort_defaults_to_none(self) -> None:
+    def test_summary_reasoning_effort_defaults_to_low(self) -> None:
         genome = ContextGenome()
-        self.assertEqual(genome.summary_reasoning_effort, "none")
+        self.assertEqual(genome.summary_reasoning_effort, "low")
 
     def test_summary_reasoning_effort_absent_key_keeps_default(self) -> None:
         from agent_runtime.harness import from_dict
         spec = from_dict({"context": {"strategy": "llm_summary"}})
-        self.assertEqual(spec.context.summary_reasoning_effort, "none")
+        self.assertEqual(spec.context.summary_reasoning_effort, "low")
 
     def test_summary_reasoning_effort_null_omits_parameter(self) -> None:
         from agent_runtime.harness import from_dict

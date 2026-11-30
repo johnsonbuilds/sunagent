@@ -57,12 +57,23 @@ class TranscriptEconomicsGenesTests(unittest.TestCase):
 
     def test_genome_defaults_match_runtime_invariants(self) -> None:
         self.assertEqual(BUILTIN_HARNESS.context.head_chars, 200)
-        self.assertEqual(BUILTIN_HARNESS.context.context_budget, 60_000)
+        # The budget is derived from the model's declared window, so the gene
+        # defaults to "unset" and only an explicit override fills it in.
+        self.assertIsNone(BUILTIN_HARNESS.context.context_budget)
         self.assertEqual(BUILTIN_HARNESS.context.window_rounds, 12)
         self.assertEqual(BUILTIN_HARNESS.context.keep_recent_rounds, 2)
         self.assertEqual(BUILTIN_HARNESS.context.summary_tail_rounds, 2)
         self.assertEqual(BUILTIN_HARNESS.control.max_observation_chars, 16_000)
         self.assertEqual(BUILTIN_HARNESS.control.spill_preview_chars, 4_000)
+
+    def test_explicit_context_budget_still_overrides_but_warns(self) -> None:
+        # The gene is retired in favour of the model's declared window, but an
+        # explicit value keeps working so a benchmark can pin the threshold.
+        with self.assertLogs("agent_runtime.harness.loader", "WARNING") as logs:
+            spec = from_dict({"context": {"context_budget": 30_000}})
+
+        self.assertEqual(spec.context.context_budget, 30_000)
+        self.assertIn("deprecated", logs.output[0])
 
     def test_yaml_parses_new_gene_keys(self) -> None:
         spec = from_dict({

@@ -31,6 +31,12 @@ GUARD_MODES = ("off", "blocklist", "allowlist")
 #: Default model when neither env nor the caller supplies one.
 DEFAULT_MODEL = "glm-5.3"
 
+#: Endpoint facts assumed when the model catalog declares no window:
+#: optimistic 1M / 128k.  A real 128k endpoint hits a 400 first and the
+#: ``shrink_view`` hard gate recovers from it.
+DEFAULT_CONTEXT_WINDOW = 1_000_000
+DEFAULT_MAX_OUTPUT = 128_000
+
 #: Where ``skills/<name>/SKILL.md`` bundles are read from.
 ENV_SKILLS_DIR = "AGENT_RUNTIME_SKILLS_DIR"
 #: Default skills directory, relative to the process working directory.
@@ -225,4 +231,61 @@ def resolve_echo_reasoning(llm: Any | None) -> bool:
     return candidate if isinstance(candidate, bool) else False
 
 
-__all__ = ["RuntimeConfig", "resolve_echo_reasoning"]
+def _is_positive_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+@dataclass(frozen=True)
+class EndpointFacts:
+    """What the compaction budget needs to know about the endpoint.
+
+    Resolved once at the composition root from the adapter, which is the only
+    reader of the catalog entry: ``echo_reasoning`` decides whether reasoning
+    chars are counted, the window pair derives the compaction limit, and
+    ``window_declared`` says whether the catalog declared it or the optimistic
+    default applied (so the trace can show it instead of hiding it).
+
+    A value object, not the provider: the budget layer reads these four
+    scalars and never calls the model, so handing it the adapter would add a
+    dependency it does not use.
+    """
+
+    echo_reasoning: bool = False
+    context_window: int = DEFAULT_CONTEXT_WINDOW
+    max_output: int = DEFAULT_MAX_OUTPUT
+    window_declared: bool = False
+
+    @classmethod
+    def resolve(cls, llm: Any | None) -> "EndpointFacts":
+        """Read the adapter's endpoint facts, defaulting what it omits.
+
+        Anything without the properties — a test double or a script stub —
+        counts as undeclared and gets the optimistic 1M / 128k pair.
+        """
+        window = getattr(llm, "context_window", None)
+        declared = _is_positive_int(window)
+        if not declared:
+            window = DEFAULT_CONTEXT_WINDOW
+        output = getattr(llm, "max_output", None)
+        if not _is_positive_int(output) or output >= window:
+            # A quarter of the window keeps ``window - max_output`` positive
+            # and the derived limit non-degenerate for small endpoints.
+            output = min(DEFAULT_MAX_OUTPUT, window // 4)
+        return cls(echo_reasoning=resolve_echo_reasoning(llm),
+                   context_window=window, max_output=output,
+                   window_declared=declared)
+
+
+def resolve_context_window(llm: Any | None) -> tuple[int, int, bool]:
+    """``(context_window, max_output, declared)`` for the compaction budget.
+
+    Thin tuple view of :meth:`EndpointFacts.resolve`, kept for callers that
+    only need the window pair.
+    """
+    facts = EndpointFacts.resolve(llm)
+    return facts.context_window, facts.max_output, facts.window_declared
+
+
+__all__ = ["RuntimeConfig", "EndpointFacts", "resolve_echo_reasoning",
+           "resolve_context_window", "DEFAULT_CONTEXT_WINDOW",
+           "DEFAULT_MAX_OUTPUT"]

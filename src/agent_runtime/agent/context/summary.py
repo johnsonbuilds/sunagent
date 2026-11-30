@@ -77,15 +77,12 @@ Use exactly these sections:
 - **Environment State**: ...
 
 ## 4. Open Questions
-- ..."""
-
-# Appended when a previous snapshot exists: the new summary must integrate
-# it, so earlier work state and failure lessons survive every compaction.
-SUMMARIZER_INTEGRATION_ADDENDUM = f"""
+- ...
 
 A PREVIOUS SNAPSHOT message — one that starts with the
-"{SUMMARY_PREFIX.strip()}" prefix — is provided before the
-conversation history. You must merge it into your output:
+"{SUMMARY_PREFIX.strip()}" prefix — may be provided before the
+conversation history. When it is present you must merge it into your
+output:
 - Fold the previous "Work State", "Next Move", "Working Context &
   Anchors" and "Open Questions" into the new snapshot; keep items that
   are still relevant, mark superseded ones as completed/obsolete, never
@@ -95,7 +92,6 @@ conversation history. You must merge it into your output:
   answered.
 - The output is the single consolidated snapshot for the whole session,
   in the same section format as before."""
-
 
 def _is_summary_message(message: dict[str, Any]) -> bool:
     """Whether ``message`` is a machine-generated compaction summary."""
@@ -181,16 +177,14 @@ async def _generate_summary(messages: list[dict[str, Any]], *,
     """Ask the LLM for a structured summary of the compaction segment.
 
     The instruction goes last so recency dominates the output.  Reasoning
-    defaults to ``none``: extraction is mechanical, so thinking only eats the
-    output budget.  Exceptions propagate; the caller falls back to the
+    defaults to ``low``: the snapshot integrates prior state, but a deeper
+    search would only eat the output budget.  Exceptions propagate; the caller falls back to the
     deterministic compactor instead of aborting the turn.
     """
     from agent_runtime.agent.tokens import response_usage
 
     history = _strip_leading_system(messages)
     instruction = prompt or SUMMARIZER_INSTRUCTION
-    if previous_summary is not None:
-        instruction = instruction + SUMMARIZER_INTEGRATION_ADDENDUM
     prefix: list[dict[str, Any]] = []
     if previous_summary is not None:
         prefix = [{"role": "user",
@@ -229,12 +223,19 @@ _REQUIRED_SECTIONS = [
 
 
 def _validate_summary(summary: str, *,
-                      summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS) -> None:
+                      summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS,
+                      finish_reason: str | None = None) -> None:
     """Raise ``ValueError`` when ``summary`` is not a usable snapshot.
 
     The cap is ~6 chars per token, generous to CJK text (closer to 2-3): a
     summary that grows toward the history it replaces defeats compaction.
+    ``finish_reason == "length"`` is rejected outright: the summarizer thinks
+    at ``low`` effort out of the same ``max_tokens``, so a truncated snapshot
+    can still look well-formed while missing its later sections.
     """
+    if finish_reason == "length":
+        raise ValueError(
+            f"summary was truncated (finish_reason={finish_reason!r})")
     stripped = summary.strip()
     if not stripped:
         raise ValueError("summary is empty")
@@ -264,6 +265,9 @@ async def summarize_history(messages: list[dict[str, Any]], *,
                             iteration: int | None = None,
                             llm: Any = None,
                             echo_reasoning: bool = True,
+                            summarizer_echo_reasoning: bool | None = None,
+                            summarizer_input_cap_chars: int | None = None,
+                            budget_provenance: dict[str, Any] | None = None,
                             usage_sink: Any = None,
                             ) -> list[dict[str, Any]]:
     """Return a summarized request view of ``messages`` once over ``budget``.
@@ -282,8 +286,26 @@ async def summarize_history(messages: list[dict[str, Any]], *,
     O(new segment).  Below budget the input list is returned unchanged;
     summarizer failure or an invalid summary falls back to
     ``compact_observations``.
+
+    ``echo_reasoning`` is the *main* model's replay policy (it sizes the view);
+    ``summarizer_echo_reasoning`` is the summarizer's own, and defaults to it
+    when the caller does not know better.  They differ whenever the summarizer
+    is a different endpoint, and counting the segment with the wrong one
+    mis-sizes the retry cap.
     """
-    count = echo_reasoning
+    count = (echo_reasoning if summarizer_echo_reasoning is None
+             else summarizer_echo_reasoning)
+    cap_chars = (summarizer_input_cap_chars
+                 or DEFAULT_SUMMARIZER_INPUT_CAP_CHARS)
+    # Provenance of the budget, echoed on every summary event: a mis-sized
+    # budget has to be readable from the trace, not inferred.
+    budget_fields: dict[str, Any] = {
+        "budget_limit": budget,
+        "context_window": None,
+        "budget_source": None,
+        "window_declared": None,
+    }
+    budget_fields.update(budget_provenance or {})
     if unit == "tokens":
         from agent_runtime.agent.context.metrics import _anchor_chars_per_token
         chars_per_token = _anchor_chars_per_token(usage_anchor)
@@ -308,7 +330,8 @@ async def summarize_history(messages: list[dict[str, Any]], *,
 
     # ``segment`` is the incremental summarizer input; ``preserve_pool`` spans
     # all history so a user message kept by an earlier compaction survives the
-    # boundary advancing past it.
+    # boundary advancing past it.  The snapshot is a summary, not a verbatim
+    # record, so a preserved user is *not* already inside it.
     segment = [message for message in messages[max(starts[0], boundary):tail_start]
                if not _is_summary_message(message)]
     preserve_pool = [message for message in messages[starts[0]:tail_start]
@@ -327,19 +350,7 @@ async def summarize_history(messages: list[dict[str, Any]], *,
                 user_chars += len(content)
     preserved.reverse()  # restore chronological order
 
-    # Judged on the segment alone so a boundary already covered by the previous
-    # snapshot keeps the zero-LLM-call fast path.
-    kept = {id(message) for message in preserved}
-    novel = [message for message in segment if id(message) not in kept]
-
     summarizer_input = list(segment)
-
-    if not novel:
-        if previous_summary is not None:
-            summary_msg = runtime_user_message(
-                SUMMARY_PREFIX + previous_summary, kind="summary")
-            return leading + [summary_msg] + preserved + tail
-        return messages
 
     summary: str | None = None
     summarizer_prompt_tokens = 0
@@ -352,10 +363,10 @@ async def summarize_history(messages: list[dict[str, Any]], *,
     full_input_chars = total_chars(summarizer_input, count)
     for attempt in (1, 2):
         attempt_input = summarizer_input
-        if attempt == 2 and full_input_chars > DEFAULT_SUMMARIZER_INPUT_CAP_CHARS:
+        if attempt == 2 and full_input_chars > cap_chars:
             # Retry on a folded copy: same pairs/users, old observations shrunk.
             attempt_input = compact_observations(
-                summarizer_input, budget=DEFAULT_SUMMARIZER_INPUT_CAP_CHARS,
+                summarizer_input, budget=cap_chars,
                 exempt_tools=exempt_tools, echo_reasoning=count)
             used_capped_input = True
         try:
@@ -392,14 +403,16 @@ async def summarize_history(messages: list[dict[str, Any]], *,
                            summarizer_input_count=len(summarizer_input),
                            boundary=boundary, char_budget=char_budget,
                            summary_max_tokens=summary_max_tokens,
-                           summary_reasoning_effort=summary_reasoning_effort)
+                           summary_reasoning_effort=summary_reasoning_effort,
+                           **budget_fields)
             logger.warning("context.summary.failed falling back to "
                            "compact_observations: %s", exc)
             return compact_observations(messages, budget=char_budget,
                                         exempt_tools=exempt_tools,
                                         echo_reasoning=count)
         try:
-            _validate_summary(summary, summary_max_tokens=summary_max_tokens)
+            _validate_summary(summary, summary_max_tokens=summary_max_tokens,
+                              finish_reason=last_finish_reason)
             break
         except ValueError as exc:
             # Flaky non-compliance: retry once, then fall back.
@@ -423,7 +436,8 @@ async def summarize_history(messages: list[dict[str, Any]], *,
                            summarizer_input_count=len(summarizer_input),
                            boundary=boundary, char_budget=char_budget,
                            summary_max_tokens=summary_max_tokens,
-                           summary_reasoning_effort=summary_reasoning_effort)
+                           summary_reasoning_effort=summary_reasoning_effort,
+                           **budget_fields)
             if attempt == 2:
                 logger.warning("context.summary.invalid %s falling back to compact_observations", exc)
                 return compact_observations(messages, budget=char_budget,
@@ -447,7 +461,8 @@ async def summarize_history(messages: list[dict[str, Any]], *,
                    prompt_tokens=summarizer_prompt_tokens,
                    completion_tokens=summarizer_completion_tokens,
                    total_tokens=(summarizer_prompt_tokens
-                                 + summarizer_completion_tokens))
+                                 + summarizer_completion_tokens),
+                   **budget_fields)
     return view
 
 

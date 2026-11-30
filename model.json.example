@@ -6,7 +6,9 @@
       "label": "DeepSeek Chat",
       "base_url": "https://api.deepseek.com/v1",
       "api_key": "${DEEPSEEK_API_KEY}",
-      "model_id": "deepseek-chat"
+      "model_id": "deepseek-chat",
+      "context_window": 1000000,
+      "max_output": 128000
     },
     {
       "id": "fast",

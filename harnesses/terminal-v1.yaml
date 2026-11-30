@@ -50,6 +50,8 @@ context:
   strategy: llm_summary
   budget_unit: tokens
   head_chars: 200
+  # 弃用键的逃生舱用法：benchmark 观测旋钮，故意调小以便单任务触发多次压缩。
+  # 生产 harness 不写它，预算由 model.json 的 context_window 推导。
   context_budget: 60000
   window_rounds: 12
   keep_recent_rounds: 2

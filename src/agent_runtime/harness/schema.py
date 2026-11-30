@@ -126,7 +126,14 @@ CONTEXT_STRATEGIES: tuple[str, ...] = MEMORY_STRATEGIES
 # formatter receives archive_min_chars = context.head_chars, so the two cannot
 # drift.
 DEFAULT_HEAD_CHARS = 200                 # context: chars kept of an old observation
-DEFAULT_CONTEXT_BUDGET = 60_000          # context: request-view char budget that triggers compaction
+# Deprecated: only the fallback value for the retired ``context_budget`` gene.
+# The budget now derives from the model's declared window (see
+# ``CONTEXT_COMPACT_RATIO``); a manifest that still sets the gene overrides it.
+DEFAULT_CONTEXT_BUDGET = 60_000
+# Usable window (``context_window - max_output``) is compacted once it is this
+# full.  The endpoint's window changes per model, how full to run it does not,
+# so this is the one strategy constant of the budget derivation.
+CONTEXT_COMPACT_RATIO = 0.7
 DEFAULT_WINDOW_ROUNDS = 12               # context: compaction comfort window
 DEFAULT_KEEP_RECENT_ROUNDS = 2           # context: rounds never compacted under budget pressure
 DEFAULT_SUMMARY_TAIL_ROUNDS = 2          # context: llm_summary verbatim tail
@@ -139,10 +146,11 @@ DEFAULT_SUMMARY_MAX_TOKENS = 4_096       # context: summarizer output hard cap, 
 # default (thinking-enabled on several endpoints).
 SUMMARY_REASONING_EFFORTS: tuple[str, ...] = (
     "none", "minimal", "low", "medium", "high", "xhigh", "max")
-# Summarizing is mechanical, template-driven extraction: thinking buys nothing
-# and eats the ``summary_max_tokens`` budget, so the default is off.  A harness on
-# a thinking-only endpoint that rejects the parameter sets the gene to null.
-DEFAULT_SUMMARY_REASONING_EFFORT = "none"
+# Summarizing is mechanical extraction, but the summarizer must integrate a
+# segment into an existing snapshot; ``low`` buys that ordering cheaply, and the
+# output cap still bounds it.  A harness on a thinking-only endpoint that
+# rejects the parameter sets the gene to null.
+DEFAULT_SUMMARY_REASONING_EFFORT = "low"
 # Cap (chars) for the summarizer's input on the retry attempt.  Pathological
 # segments make the model return empty/off-schema snapshots (TB-2.1: invalid
 # inputs at p50 177k / max 548k chars).  Attempt 1 always reads the full segment;
@@ -194,7 +202,9 @@ class ContextGenome:
     strategy: str = "full_history"
     budget_unit: str = "chars"
     head_chars: int = DEFAULT_HEAD_CHARS
-    context_budget: int = DEFAULT_CONTEXT_BUDGET
+    # Deprecated explicit override of the derived budget.  ``None`` means "derive
+    # from the model window"; setting it skips the derivation entirely.
+    context_budget: int | None = None
     window_rounds: int = DEFAULT_WINDOW_ROUNDS
     keep_recent_rounds: int = DEFAULT_KEEP_RECENT_ROUNDS
     summary_tail_rounds: int = DEFAULT_SUMMARY_TAIL_ROUNDS

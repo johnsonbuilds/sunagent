@@ -20,7 +20,13 @@ sys.path.insert(0, str(Path(__file__).parents[1] / "src"))
 from agent_runtime.execution.guard import guard_for_runtime
 from agent_runtime.execution.local import LocalShellExecutor, LocalWorkspace
 from agent_runtime.memory import memory_root, render_memory_block
-from agent_runtime.runtime_config import RuntimeConfig
+from agent_runtime.runtime_config import (
+    DEFAULT_CONTEXT_WINDOW,
+    DEFAULT_MAX_OUTPUT,
+    EndpointFacts,
+    RuntimeConfig,
+    resolve_context_window,
+)
 
 
 class RunWiringFieldTests(unittest.TestCase):
@@ -138,6 +144,78 @@ class ExplicitInjectionTests(unittest.TestCase):
             self.assertEqual(memory_root(Path("/explicit")),
                              Path("/explicit").resolve())
             self.assertEqual(memory_root(), Path("/from-env").resolve())
+
+
+class _Adapter:
+    def __init__(self, context_window=None, max_output=None,
+                 echo_reasoning=None) -> None:
+        self.context_window = context_window
+        self.max_output = max_output
+        if echo_reasoning is not None:
+            self.echo_reasoning = echo_reasoning
+
+
+class EndpointFactsTests(unittest.TestCase):
+    """One value object carries every endpoint fact the budget reads."""
+
+    def test_resolve_bundles_all_four_facts(self) -> None:
+        facts = EndpointFacts.resolve(
+            _Adapter(1_000_000, 128_000, echo_reasoning=True))
+
+        self.assertEqual(facts, EndpointFacts(echo_reasoning=True,
+                                              context_window=1_000_000,
+                                              max_output=128_000,
+                                              window_declared=True))
+
+    def test_resolve_defaults_what_the_adapter_omits(self) -> None:
+        facts = EndpointFacts.resolve(None)
+
+        self.assertEqual(facts, EndpointFacts())
+        self.assertFalse(facts.echo_reasoning)
+        self.assertFalse(facts.window_declared)
+        self.assertEqual((facts.context_window, facts.max_output),
+                         (DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT))
+
+    def test_resolve_keeps_the_echo_policy_independent_of_the_window(self) -> None:
+        # A stub that only knows its replay policy still gets a usable window.
+        facts = EndpointFacts.resolve(_Adapter(echo_reasoning=True))
+
+        self.assertTrue(facts.echo_reasoning)
+        self.assertFalse(facts.window_declared)
+
+    def test_tuple_view_matches_the_value_object(self) -> None:
+        llm = _Adapter(131_072, 16_384, echo_reasoning=True)
+        facts = EndpointFacts.resolve(llm)
+
+        self.assertEqual(resolve_context_window(llm),
+                         (facts.context_window, facts.max_output,
+                          facts.window_declared))
+
+
+class ResolveContextWindowTests(unittest.TestCase):
+    """Endpoint facts come from the catalog entry, never from the env."""
+
+    def test_declared_window_is_used_and_flagged(self) -> None:
+        self.assertEqual(resolve_context_window(_Adapter(1_000_000, 128_000)),
+                         (1_000_000, 128_000, True))
+
+    def test_undeclared_window_falls_back_to_the_optimistic_default(self) -> None:
+        for llm in (None, object(), _Adapter(None, 128_000), _Adapter(0)):
+            with self.subTest(llm=llm):
+                self.assertEqual(resolve_context_window(llm),
+                                 (DEFAULT_CONTEXT_WINDOW,
+                                  DEFAULT_MAX_OUTPUT, False))
+
+    def test_missing_or_impossible_max_output_is_derived_from_the_window(self) -> None:
+        for llm in (_Adapter(131_072), _Adapter(131_072, 0),
+                    _Adapter(131_072, 131_072)):
+            with self.subTest(llm=vars(llm)):
+                self.assertEqual(resolve_context_window(llm),
+                                 (131_072, 32_768, True))
+
+    def test_booleans_are_not_window_declarations(self) -> None:
+        self.assertEqual(resolve_context_window(_Adapter(True, True)),
+                         (DEFAULT_CONTEXT_WINDOW, DEFAULT_MAX_OUTPUT, False))
 
 
 if __name__ == "__main__":

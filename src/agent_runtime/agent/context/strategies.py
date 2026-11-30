@@ -11,7 +11,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
-from agent_runtime.harness import ContextGenome
+from agent_runtime.harness import (
+    DEFAULT_SUMMARIZER_INPUT_CAP_CHARS,
+    ContextGenome,
+)
 
 from agent_runtime.agent.context.compact import compact_observations
 from agent_runtime.agent.context.metrics import ViewBudget
@@ -78,19 +81,33 @@ async def _compact_observations_strategy(
 
 async def _llm_summary_strategy(
         request: ContextStrategyRequest) -> list[dict[str, Any]]:
+    budget = request.budget
     return await summarize_history(
-        request.messages, budget=request.budget.limit,
+        request.messages, budget=budget.limit,
         tail_rounds=request.context.summary_tail_rounds,
         user_preserve_budget=request.context.user_preserve_budget,
         summary_max_tokens=request.context.summary_max_tokens,
         summary_reasoning_effort=request.context.summary_reasoning_effort,
         boundary=request.boundary,
         previous_summary=request.previous_summary,
-        unit=request.budget.unit, usage_anchor=request.budget.anchor,
+        unit=budget.unit, usage_anchor=budget.anchor,
         exempt_tools=request.context.retrieval_exempt_tools,
         prompt=request.prompt, trace=request.trace,
         iteration=request.iteration, llm=request.summarizer,
-        echo_reasoning=request.budget.echo_reasoning,
+        echo_reasoning=budget.echo_reasoning,
+        # The summarizer may be a different endpoint than the main model, so
+        # its own replay policy decides how the segment is counted.
+        summarizer_echo_reasoning=getattr(request.summarizer,
+                                           "echo_reasoning", None),
+        # The retry cap is a model-quality bound, but it must never exceed the
+        # window the budget was derived from.
+        summarizer_input_cap_chars=min(DEFAULT_SUMMARIZER_INPUT_CAP_CHARS,
+                                       budget.char_limit),
+        budget_provenance={
+            "context_window": budget.context_window,
+            "budget_source": budget.source,
+            "window_declared": budget.window_declared,
+        },
         usage_sink=request.usage_sink)
 
 

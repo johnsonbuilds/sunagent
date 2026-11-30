@@ -89,24 +89,27 @@ view 压完（中位数 ~24k）经 1~3 轮新输出就反弹超限 → 高频重
 ### 方案 5：调 `context_budget`
 
 - 代码里 budget 按 **chars** 计。英文/代码约 1 token ≈ 4 chars。
-- 本次模型 `deepseekv4.1-flash` 系 128k 上下文（非 100 万；
-  100 万是别的模型，换模型后另算）：
-  当前 60k chars ≈ 15k tokens，占 128k 的 ~12%，偏保守。
+- 本次模型 `deepseekv4.1-flash` 系 **1M 上下文**（原文写的「128k（非 100 万）」
+  是笔误，已修正；`e9c7af5` 的 commit message 也写的是「for 1M-ctx models」）：
+  当前 60k chars ≈ 15k tokens，占 1M 的 ~1.5%，**严重偏保守**。
+  该值本是 Terminal-Bench 的观测旋钮（故意调小以便单任务触发多次压缩），
+  不是生产阈值；生产预算现由 `model.json` 的 `context_window` 推导
+  （`(context_window - max_output) × 0.7`，1M/128k 下为 610_400 tokens），
+  见 `docs/context-window-budget-plan.md`。
 - 本次数据：202 个触发点的 `original_chars` p50=135k（≈34k tokens）、
   p90=327k（≈82k tokens）。
-- 建议（128k 上下文模型）：
-  - `context_budget`：**60k → 120k chars**（≈30k tokens，占 ~23%，
-    留足输出 + 工具 schema 余量）。
-    按本次数据触发次数从 202 降到约 110（-45%）。
-  - 小步验证可先 90k（≈22k tokens，-~30%）。
-  - 不建议直接 200k+：view 本身叠加 tool schema/系统提示后更大，
-    且 summarizer 全量输入同步变大，单次 summary 更贵；
-    budget 越大单次主请求越贵——这是用"主请求 token 费"换"summary 次数"，
-    要配合方案 1/2 一起做才划算。
+- 建议（**已过时，仅作历史记录**）：原文按「128k 上下文模型」建议
+  `context_budget` 60k → 120k chars。该建议的前提（128k）是笔误，且
+  `context_budget` 现已弃用——预算改由 `model.json` 的 `context_window` 推导，
+  不再手写阈值。保留下面几行只为说明当时的推导思路：
+  - `context_budget`：60k → 120k chars（≈30k tokens，占 128k 的 ~23%）。
+  - 小步验证可先 90k（≈22k tokens）。
+  - 不建议直接 200k+：view 叠加 tool schema/系统提示后更大，
+    且 summarizer 全量输入同步变大，单次 summary 更贵。
 - 若未来换 100 万 token 模型：按同比例（~25% 上下文）可设
-  **400k chars**（≈100k tokens），但那时 summarizer 全量输入可达
-  550k+ chars（本次 max），必须先做方案 2，否则单次 summary 输入
-  就 ~140k tokens。
+  **400k chars**（≈100k tokens）——**这条已被现行方案取代**：
+  1M/128k 下推导值为 610_400 tokens，且摘要保持增量，
+  summarizer 输入不再随历史线性增长（见 `docs/context-window-budget-plan.md`）。
 
 ## 4. spill：是，任何时候都有（有一个阈值）
 

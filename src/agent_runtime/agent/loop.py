@@ -30,7 +30,7 @@ from agent_runtime.agent.turn_history import (
     Conversation,
     TurnHistory,
 )
-from agent_runtime.runtime_config import RuntimeConfig, resolve_echo_reasoning
+from agent_runtime.runtime_config import EndpointFacts, RuntimeConfig
 from agent_runtime.agent.turn_opening import open_turn
 from agent_runtime.tools import ToolExecutor
 
@@ -101,7 +101,7 @@ class AgentTurn:
         self.conversation.append({"role": "user", "content": self.user_message})
         history = TurnHistory(self.conversation,
                               summarizer=self.summarizer,
-                              echo_reasoning=resolve_echo_reasoning(self.llm))
+                              endpoint=EndpointFacts.resolve(self.llm))
 
         try:
             for iteration in range(1, self.max_iterations + 1):

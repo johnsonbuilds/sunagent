@@ -19,9 +19,10 @@ def _cached_summarizer(summary_model: str | None) -> Any:
     """Per-model cached summarizer provider."""
     from agent_runtime.providers.llm import OpenAICompatibleLLM
 
-    # Summarizing is a ``tools=None``, reasoning-effort "none" call, so a
-    # replayed chain of thought would never be concatenated: pin it off.
-    return OpenAICompatibleLLM(model=summary_model, echo_reasoning=False)
+    # The summarizer thinks at ``low`` effort and needs the main loop's
+    # thinking as input: replaying it is what lets the snapshot explain *why*
+    # an attempt failed, not just what it did.
+    return OpenAICompatibleLLM(model=summary_model, echo_reasoning=True)
 
 
 def default_summarizer(runtime: Any | None = None) -> Any:

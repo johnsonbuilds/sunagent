@@ -24,7 +24,7 @@ async def apply_context_strategy(messages: list[dict[str, Any]], context: Contex
                                  compact_messages: list[dict[str, Any]] | None = None,
                                  trace: Any = None, iteration: int | None = None,
                                  boundary: int = 0,
-                                 budget: ViewBudget | None = None,
+                                 budget: ViewBudget,
                                  force_budget: int | None = None,
                                  summarizer: Any = None,
                                  usage_sink: Any = None,
@@ -48,9 +48,9 @@ async def apply_context_strategy(messages: list[dict[str, Any]], context: Contex
     custom name to override without touching this adapter.
 
     ``budget`` is the one valuation of this view (limit, unit, usage anchor and
-    whether reasoning rides the wire).  Omitted, it is built from the genome
-    with reasoning counted — direct callers that talk to a non-replaying
-    endpoint must pass their own ``ViewBudget`` instead.
+    whether reasoning rides the wire).  It is required: only the caller knows
+    the endpoint's window, and deriving it here would give "window" two entry
+    points.
 
     ``previous_summary`` is the cross-turn snapshot text.  The working view may
     not carry it (a new turn starts from the full history), so callers that
@@ -65,8 +65,6 @@ async def apply_context_strategy(messages: list[dict[str, Any]], context: Contex
             f"unknown context strategy: {strategy!r}; "
             f"known: {sorted(CONTEXT_STRATEGY_DEFINITIONS)}")
 
-    if budget is None:
-        budget = ViewBudget.for_context(context)
     # force_budget (context-window hard gate) must push below the size the
     # provider just rejected, so it wins whenever it is the tighter bound.
     # Keep the raw target for the fallback: it may deliberately exceed the
