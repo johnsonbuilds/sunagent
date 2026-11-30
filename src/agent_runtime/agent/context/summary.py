@@ -19,7 +19,7 @@ from agent_runtime.harness import (
 )
 
 from agent_runtime.agent.context.compact import _round_starts, compact_observations
-from agent_runtime.agent.context.metrics import _view_size, total_chars
+from agent_runtime.agent.context.budget import view_size, total_chars
 from agent_runtime.agent.runtime_message import (
     is_runtime_user_message,
     runtime_user_message,
@@ -314,8 +314,8 @@ async def summarize_history(messages: list[dict[str, Any]], *,
     }
     budget_fields.update(budget_provenance or {})
     if unit == "tokens":
-        from agent_runtime.agent.context.metrics import _anchor_chars_per_token
-        chars_per_token = _anchor_chars_per_token(usage_anchor)
+        from agent_runtime.agent.context.budget import anchor_chars_per_token
+        chars_per_token = anchor_chars_per_token(usage_anchor)
         char_budget = int((budget or DEFAULT_CONTEXT_BUDGET) * chars_per_token)
     else:
         char_budget = budget or DEFAULT_CONTEXT_BUDGET
@@ -325,7 +325,7 @@ async def summarize_history(messages: list[dict[str, Any]], *,
     starts = _round_starts(messages)
     if len(starts) < 2:
         return messages
-    if _view_size(messages, count, unit, usage_anchor) <= (budget or DEFAULT_CONTEXT_BUDGET):
+    if view_size(messages, count, unit, usage_anchor) <= (budget or DEFAULT_CONTEXT_BUDGET):
         return messages
 
     # A snapshot must never enter the source history: stale text would freeze

@@ -13,7 +13,7 @@ from typing import Any
 from agent_runtime.harness import ContextGenome
 
 from agent_runtime.agent.context.compact import compact_observations
-from agent_runtime.agent.context.metrics import ViewBudget
+from agent_runtime.agent.context.budget import ViewBudget
 from agent_runtime.agent.context.strategies import CONTEXT_STRATEGY_DEFINITIONS
 from agent_runtime.agent.context.summary import extract_summary
 

@@ -12,8 +12,8 @@ from agent_runtime.agent.context import (
     DEFAULT_USER_PRESERVE_BUDGET,
     SUMMARY_PREFIX,
     ViewBudget,
-    _anchor_chars_per_token,
-    _view_size,
+    anchor_chars_per_token,
+    view_size,
     apply_context_strategy,
     extract_summary,
     summarize_history,
@@ -104,30 +104,30 @@ class ViewSizeTests(unittest.TestCase):
     def test_chars_unit_counts_characters(self) -> None:
         messages = build_rounds(2, tool_chars=50)
         from agent_runtime.agent.context import total_chars
-        self.assertEqual(_view_size(messages, False, "chars", None),
+        self.assertEqual(view_size(messages, False, "chars", None),
                          total_chars(messages, False))
 
     def test_no_anchor_estimates_by_ratio(self) -> None:
         messages = build_rounds(2, tool_chars=50)
-        view_chars = _view_size(messages, False, "chars", None)
-        estimated = _view_size(messages, False, "tokens", None)
+        view_chars = view_size(messages, False, "chars", None)
+        estimated = view_size(messages, False, "tokens", None)
         self.assertAlmostEqual(estimated, view_chars / 4, delta=1)
 
     def test_anchor_measures_below_and_estimates_above(self) -> None:
         messages = build_rounds(4, tool_chars=1_000)
-        view_chars = _view_size(messages, False, "chars", None)
+        view_chars = view_size(messages, False, "chars", None)
         anchor = (5_000, len(messages), view_chars)  # fully measured
-        self.assertEqual(_view_size(messages, False, "tokens", anchor), 5_000)
+        self.assertEqual(view_size(messages, False, "tokens", anchor), 5_000)
         # grow the view: only the tail is estimated, at the anchor ratio
         grown = messages + build_rounds(1, tool_chars=400)[2:]
-        tail_chars = _view_size(grown[len(messages):], False, "chars", None)
+        tail_chars = view_size(grown[len(messages):], False, "chars", None)
         expected = 5_000 + int(tail_chars * 5_000 / view_chars)
-        self.assertEqual(_view_size(grown, False, "tokens", anchor), expected)
+        self.assertEqual(view_size(grown, False, "tokens", anchor), expected)
 
     def test_anchor_ratio_helper(self) -> None:
-        self.assertEqual(_anchor_chars_per_token(None), 4.0)
-        self.assertAlmostEqual(_anchor_chars_per_token((100, 5, 500)), 5.0)
-        self.assertEqual(_anchor_chars_per_token((0, 5, 0)), 4.0)
+        self.assertEqual(anchor_chars_per_token(None), 4.0)
+        self.assertAlmostEqual(anchor_chars_per_token((100, 5, 500)), 5.0)
+        self.assertEqual(anchor_chars_per_token((0, 5, 0)), 4.0)
 
 
 class ViewBudgetTests(unittest.TestCase):
@@ -460,7 +460,7 @@ class CompactionStallTests(unittest.IsolatedAsyncioTestCase):
         # ``view.py`` compacts only when size > limit, so a view sitting
         # exactly on the limit must not be reported as a stalled compaction.
         messages = build_rounds(4, tool_chars=1_000)
-        limit = _view_size(messages, True, "chars", None)
+        limit = view_size(messages, True, "chars", None)
         history = make_history(messages, summarizer=FakeSummaryLLM())
         genome = ContextGenome(strategy="llm_summary", context_budget=limit,
                                summary_tail_rounds=1)

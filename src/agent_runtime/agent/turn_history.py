@@ -21,7 +21,6 @@ from agent_runtime.agent.context import (
     extract_summary,
     total_chars,
     apply_context_strategy,
-    request_view_size,
 )
 from agent_runtime.harness import ContextGenome
 from agent_runtime.runtime_config import EndpointFacts
@@ -222,9 +221,8 @@ class TurnHistory:
             # Measure with the same ruler as the guard above: the anchor is
             # cleared only when the view actually changed.
             self._compacted_at_size = (
-                compacted_from if request_view_size(
-                    self.view, self._budget(context, self._usage_anchor))
-                > budget.limit
+                compacted_from if self._budget(
+                    context, self._usage_anchor).size(self.view) > budget.limit
                 else None)
             new_summary = extract_summary(new_view)
             # Advance only on a genuinely new snapshot: advancing on no-op
@@ -251,8 +249,7 @@ class TurnHistory:
         *measured* size.  Returns whether the view got strictly smaller;
         ``False`` means a resend would be rejected again.
         """
-        current = request_view_size(self.view,
-                                    self._budget(context, self._usage_anchor))
+        current = self._budget(context, self._usage_anchor).size(self.view)
         # Measure with the PRE-refresh anchor: refresh clears it, and
         # comparing sizes taken with different rulers would misjudge.
         anchor_before = self._usage_anchor
@@ -269,8 +266,7 @@ class TurnHistory:
         if self.view is before:
             # Nothing was rebuilt, so a resend would hit the same wall.
             return False
-        after = request_view_size(self.view,
-                                  self._budget(context, anchor_before))
+        after = self._budget(context, anchor_before).size(self.view)
         if after >= current:
             logger.warning("llm.context_window.no_shrink iteration=%s",
                            iteration)

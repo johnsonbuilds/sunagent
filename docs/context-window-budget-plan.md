@@ -40,7 +40,7 @@
 | 预算默认值 | `src/agent_runtime/harness/schema.py:129` | `DEFAULT_CONTEXT_BUDGET = 60_000`（chars 语义遗留，现按 tokens 用）；改造后仅作弃用键的兜底常量 |
 | 预算基因 | `schema.py:193` `ContextGenome.context_budget: int = DEFAULT_CONTEXT_BUDGET` | 非 Optional，无法表达「未设置」 |
 | 基因解析 | `src/agent_runtime/harness/loader.py:207` `_context_genome` | `_check_keys` 白名单在 `:218` |
-| 预算估值 | `src/agent_runtime/agent/context/metrics.py` `ViewBudget.for_context` | 直接读 `context.context_budget` |
+| 预算估值 | `src/agent_runtime/agent/context/budget.py` `ViewBudget.for_context` | 直接读 `context.context_budget` |
 | 摘要实现 | `src/agent_runtime/agent/context/summary.py:250` `summarize_history` | 增量：`boundary` + `previous_summary` |
 | 摘要 prompt 拼装 | `summary.py:174` `_generate_summary`，`:196-205` | `[system, previous_summary, history, instruction]` |
 | 增量切分 | `summary.py:312-340` | `segment` / `preserve_pool` / `novel` 零调用快路径 |

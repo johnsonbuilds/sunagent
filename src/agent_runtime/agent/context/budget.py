@@ -54,10 +54,13 @@ def _estimate_tokens(chars: int, chars_per_token: float = 4.0) -> int:
     return max(1, int(chars / chars_per_token)) if chars else 0
 
 
-def _view_size(messages: list[dict[str, Any]], echo_reasoning: bool,
-               unit: str,
-               anchor: tuple[int, int, int] | None = None) -> int:
+def view_size(messages: list[dict[str, Any]], echo_reasoning: bool,
+              unit: str,
+              anchor: tuple[int, int, int] | None = None) -> int:
     """Request-view size in the genome's budget unit.
+
+    Raw form: the caller supplies the echo policy and anchor.
+    :meth:`ViewBudget.size` is the same measurement with both bound.
 
     ``chars`` (legacy) counts characters.  ``tokens`` extrapolates from the
     usage anchor ``(measured prompt tokens, view length, view chars)`` of the
@@ -83,7 +86,7 @@ def _view_size(messages: list[dict[str, Any]], echo_reasoning: bool,
     return tokens + int(tail_chars * ratio)
 
 
-def _anchor_chars_per_token(anchor: tuple[int, int, int] | None) -> float:
+def anchor_chars_per_token(anchor: tuple[int, int, int] | None) -> float:
     """Char-per-token ratio implied by the usage anchor (default 4.0)."""
     if anchor is None:
         return 4.0
@@ -156,12 +159,12 @@ class ViewBudget:
 
     def size(self, messages: list[dict[str, Any]]) -> int:
         """Size of ``messages`` in this valuation's budget unit."""
-        return _view_size(messages, self.echo_reasoning, self.unit, self.anchor)
+        return view_size(messages, self.echo_reasoning, self.unit, self.anchor)
 
     @property
     def chars_per_token(self) -> float:
         """Char-per-token ratio implied by the anchor (default 4.0)."""
-        return _anchor_chars_per_token(self.anchor)
+        return anchor_chars_per_token(self.anchor)
 
     @property
     def char_limit(self) -> int:
@@ -171,11 +174,6 @@ class ViewBudget:
         return max(1, int(self.limit * self.chars_per_token))
 
 
-def request_view_size(view: list[dict[str, Any]], budget: ViewBudget) -> int:
-    """Request-view size in the genome's unit, for gate decisions."""
-    return budget.size(view)
-
-
 __all__ = [
-    "ViewBudget", "request_view_size", "total_chars",
+    "ViewBudget", "anchor_chars_per_token", "total_chars", "view_size",
 ]

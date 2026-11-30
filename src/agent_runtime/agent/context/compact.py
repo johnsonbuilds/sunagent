@@ -15,7 +15,7 @@ from agent_runtime.harness import (
     DEFAULT_WINDOW_ROUNDS,
 )
 
-from agent_runtime.agent.context.metrics import total_chars
+from agent_runtime.agent.context.budget import total_chars
 
 
 def _round_starts(messages: list[dict[str, Any]]) -> list[int]:

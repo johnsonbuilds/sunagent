@@ -17,7 +17,7 @@ from agent_runtime.harness import (
 )
 
 from agent_runtime.agent.context.compact import compact_observations
-from agent_runtime.agent.context.metrics import ViewBudget
+from agent_runtime.agent.context.budget import ViewBudget
 from agent_runtime.agent.context.summary import extract_summary, summarize_history
 from agent_runtime.agent.context.turn_fold import turn_fold_messages
 
