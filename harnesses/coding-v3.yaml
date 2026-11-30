@@ -28,6 +28,12 @@ prompt:
        - Report what you ran and the outcome
        Never claim a task is done based on assumption alone.
 
+    5. **Agent scratch is not code**
+       `.scripts/` and `.outputs/` are disposable scratch (generated scripts, spilled
+       observations) and are gitignored. Never edit them, never keep them in sync with a
+       refactor, and leave them out of repo-wide greps (`grep -rn ... src tests`, not `.`).
+
+
     
 
     ## Execution Authorization
