@@ -1,9 +1,11 @@
 # 上下文预算改为「模型窗口 × 70%」：实施方案
 
-> 状态：**实施完成（未提交）**。Step 1–6 全部落地，`uv run python -m pytest -q`
-> 全绿（1018 passed / 71 subtests）。
+> 状态：**已实施并提交**（`d4829af`，后续 review 修复见下）。Step 1–6 全部落地，
+> `uv run python -m pytest -q` 全绿（1028 passed / 71 subtests）。
 > 本文档已按实施反馈修订 5 处不一致（§3 步骤与 §2 设计对齐、Step 1 补透传接线、
-> `window_declared` 断链、§2.9 与 Step 2 第 7 项口径统一、§5 纳入 §3）。
+> `window_declared` 断链、§2.9 与 Step 2 第 7 项口径统一、§5 纳入 §3），
+> 并按逐行 review 修正 3 处代码问题（§5.3 两把尺子、lazy factory 解析、
+> 空 segment 保护）与 1 处边界（§2.9 的 `>` 与 anchor 口径）。
 > 已按讨论修订：阈值 610k 确认；`context_budget` 弃用（单一真相源 = `model.json`
 > 的 `context_window`）；摘要输入上限不引入比例系数，保持 150k + 窗口上界钳制。
 > 新增 §2.7（明确不做的两项）、§2.8（视图生命周期）、§2.9（防抖现状确认）。
@@ -249,6 +251,13 @@ provider 直接 400。而 `summarize_history` 的异常处理是
    > 一旦 `preserve_pool` 只扫 segment，这些消息在第二次压缩时会被静默丢弃
    > （`test_verbatim_users_survive_a_second_compaction` 就是守这个的）。
    > 因此 `preserve_pool` **继续扫全历史**，只删 `novel` 分支。
+   >
+   > **另一处实施修正（review 后）**：删 `novel` 时不能连带删掉**空 segment 保护**。
+   > `len(starts) <= tail_rounds` 或 `boundary >= tail_start` 时 `segment == []`，
+   > 把空列表发给摘要器等于让它凭空编造状态。保留 `if not segment:`：有
+   > `previous_summary` 就组装 `leading + [summary_msg] + preserved + tail` 返回，
+   > 没有就 `return messages`。这与「删 `novel`」不冲突：`novel` 空但 segment 非空
+   > 时仍然会调摘要器。
 
 **只确认、不改代码**：`SUMMARIZER_SYSTEM` 已经是常量（`summary.py:44` 附近）。
 只要 `previous_summary` 参与输入，它就必须排在 history 之前（否则 summarizer
@@ -381,14 +390,19 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
 
 - `_compacted_at_size: int | None` 存的是**压缩前**的视图尺寸（`compacted_from`），
   不是压缩后的。
-- 只在「压缩后仍 `>= limit`」时才写入它；压缩成功降到 `limit` 以下时置 `None`。
+- 只在「压缩后仍 `> limit`」时才写入它；压缩成功降到 `limit` 及以下时置 `None`。
   这样「压得动」的压缩永远不会留下状态。
 - 判断时机在**调用策略之前**（`refresh_view` 开头）：若
-  `_compacted_at_size is not None and size >= limit and size >= _compacted_at_size`，
+  `_compacted_at_size is not None and size > limit and size >= _compacted_at_size`，
   说明上次从同样大的视图压过、压完仍超阈值，而视图又长回了那个尺寸——再压一次
   只会重写同一个超标的 `leading`/`tail`，于是跳过压缩并打
   `context.compaction.stalled`（字段 `size` / `limit` / `previous_size`），交给
   400 硬门兜底。
+- 门限用**严格 `>`**：`view.py` 是 `size <= limit` 就跳过压缩，恰好等于 `limit`
+  时根本不会压，不能报「停滞」。
+- 压缩后复测必须用**同一把尺子**：`self._budget(context, self._usage_anchor)`。
+  视图变了时 anchor 已被清空（等价于 `None`），视图没变时则保持原 anchor；
+  写成 `None` 会在 anchor 比 4 chars/token 更密时误判成「已降到 limit 以下」。
 - `force_budget is not None`（400 硬门）时**不跳过**：那条路径必须尝试收缩。
 
 它只在「压了也没用」时停手，不会误伤正常的高频压缩。
@@ -444,10 +458,13 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
    **推荐 (b)**——`TurnHistory` 是唯一生产调用方（`turn_history.py:121`），
    测试直接传 `ViewBudget` 更明确，也避免「窗口」从两个入口渗进 view 层。
 7. 防抖保险（§2.9）：`TurnHistory` 加 `_compacted_at_size: int | None`，存
-   **压缩前**尺寸，且只在「压缩后仍 `>= limit`」时写入、降到 `limit` 以下时置
+   **压缩前**尺寸，且只在「压缩后仍 `> limit`」时写入、降到 `limit` 及以下时置
    `None`；`refresh_view` 在调用策略前判断「上次压完仍超阈值且尺寸没降」→ 直接
    返回当前 view 并打 `context.compaction.stalled` 事件（字段：`size`、`limit`、
    `previous_size`）；`force_budget` 非 None 时不跳过。约 10 行，无新基因。
+   两处边界必须与 `view.py` 对齐：门限用**严格 `>`**（`view.py` 是
+   `size <= limit` 就跳过压缩，恰好等于 `limit` 不算超），且压缩后复测用
+   **同一把尺子**（`self._budget(context, self._usage_anchor)`，不是 `None`）。
 
 验证：`pytest tests/agent/test_context_gates.py -k ViewBudget`。
 
@@ -513,10 +530,11 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
    同步改写。**这是第二处构造摘要器的地方，§5.1 初稿漏了它**。
 3. `harness/schema.py:145` `DEFAULT_SUMMARY_REASONING_EFFORT`：`"none"` → `"low"`。
 4. §5.3 字符统计口径：`summarize_history` 新增 `summarizer_echo_reasoning: bool |
-   None = None` 参数，`count = summarizer_echo_reasoning if ... is not None else
-   echo_reasoning`；`strategies.py` 传入摘要器自己的回放策略
-   （`getattr(request.summarizer, "echo_reasoning", None)`）。否则「主模型 OpenAI
-   （不回放）+ 摘要器 deepseek（回放）」会漏算 reasoning 字符。
+   None = None` 参数作为显式覆盖；未给时**先解析摘要器**
+   （`_resolve_summarizer(llm)`，lazy factory 只构建一次并复用给两次 attempt），
+   再从该实例读 `echo_reasoning`。**不能**在 `strategies.py` 里
+   `getattr(request.summarizer, "echo_reasoning", None)`：生产路径传的是 factory
+   函数，永远返回 `None`。
 5. §5.4 `_validate_summary` 补 `finish_reason == "length"` 拒绝：摘要器开 low
    思考后 thinking 与正文共用 `max_tokens`，被截断的摘要仍可能通过字符数校验。
    签名加 `finish_reason: str | None = None`，`summarize_history` 传入
@@ -539,7 +557,7 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
 | 摘要合规率 | `context.llm_summary.invalid` / `yield` | < 5%（现状 trial-2 是 34/40 静默回退） | cap 150k 已是兜底（§2.6）；若仍高，再把 attempt 1 也改成先折叠 |
 | 摘要输入规模 | `summarizer_input_chars` / `summarizer_input_chars_capped` | 前者恒 ≤ `L` 换算值，不随任务时长增长 | 若增长 → `boundary` 没推进，查跨轮快照的 `summary_boundary` |
 | 输入被折叠率 | `input_capped` | 偶发 | 成为常态 → 考虑「segment 超 cap 时先折叠再发 attempt 1」 |
-| 摘要被截断 | attempt 1 的 `finish_reason == "length"` | 0（需先按 §5.4 补校验，当前 `_validate_summary` 不看它） | 说明 150k 输入仍撑爆 4096 输出，需降 cap（§2.6） |
+| 摘要被截断 | attempt 1 的 `finish_reason == "length"` | 0（Step 6 已让 `_validate_summary` 拒绝它） | 说明 150k 输入仍撑爆 4096 输出，需降 cap（§2.6） |
 | 缺省窗口告警 | `window_declared=false` | 生产 harness 上为 0 | 给对应模型补 `model.json` 的 `context_window` |
 | 压缩停滞 | `context.compaction.stalled` | 0（610k 下余量 ~560k） | 出现即说明该 harness 的 `leading`/`tail` 自身超阈值，交 400 硬门 |
 
@@ -611,10 +629,21 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
 - 但若主模型是 OpenAI 这类不回放的端点（`echo=False`），摘要器仍是 `echo=True`
   → 摘要器输入含 reasoning，`count=False` → **少算**。
 
-所以彻底修法不是靠这两处改动，而是把 `count` 改成**摘要器自己的**回放策略
-（`summarizer.echo_reasoning`，或 `summarize_history` 新增一个
+所以彻底修法不是靠这两处改动，而是把**摘要器输入**的统计改成摘要器自己的回放
+策略（`summarizer.echo_reasoning`，或 `summarize_history` 新增一个
 `summarizer_echo_reasoning` 参数），而不是复用主模型的 `echo_reasoning`。
-建议与 §5.1 一起做，否则「主模型 OpenAI + 摘要器 deepseek」的组合会漏算。
+
+> **实施修正（review 后）**：不能把 `count` 整体换掉。`summarize_history` 里有
+> **两把尺子**：
+> - **主模型**（`echo_reasoning`）：`_view_size(messages, ...) <= budget` 的视图
+>   门限，以及失败/无效后 `compact_observations(messages, ...)` 的兜底折叠；
+> - **摘要器**（`summarizer_count`）：`total_chars(summarizer_input, ...)`、
+>   `summarizer_input_chars_capped`，以及 attempt 2 对 `summarizer_input` 的折叠。
+>
+> 初版把两者合成一个 `count`，主模型 `echo=True` + 摘要器 `echo=False` 时会让
+> 视图门限按摘要器口径判定「未超限」而直接返回未压缩的 `messages`。
+> 另外 `summarizer_count` 必须从**解析后的 provider 实例**读：生产路径传的是
+> lazy factory，`getattr(factory, "echo_reasoning", None)` 永远是 `None`。
 
 ### 5.4 连带影响（实施时同步改）
 

@@ -191,7 +191,7 @@ class TurnHistory:
         budget = self._budget(context, self._usage_anchor)
         size = budget.size(self.view)
         if (force_budget is None and self._compacted_at_size is not None
-                and size >= budget.limit
+                and size > budget.limit
                 and size >= self._compacted_at_size):
             # The last compaction could not shrink the view below the limit, and
             # the view is already as large again: nothing to gain by retrying.
@@ -219,9 +219,12 @@ class TurnHistory:
             self.view = new_view
             # Only a compaction that stayed over the limit can stall; remember
             # what it started from to tell "no more progress" from "grew again".
+            # Measure with the same ruler as the guard above: the anchor is
+            # cleared only when the view actually changed.
             self._compacted_at_size = (
                 compacted_from if request_view_size(
-                    self.view, self._budget(context, None)) >= budget.limit
+                    self.view, self._budget(context, self._usage_anchor))
+                > budget.limit
                 else None)
             new_summary = extract_summary(new_view)
             # Advance only on a genuinely new snapshot: advancing on no-op

@@ -456,6 +456,22 @@ class CompactionStallTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("context.compaction.stalled",
                       [name for name, _ in trace.events])
 
+    async def test_view_exactly_at_the_limit_is_not_stalled(self) -> None:
+        # ``view.py`` compacts only when size > limit, so a view sitting
+        # exactly on the limit must not be reported as a stalled compaction.
+        messages = build_rounds(4, tool_chars=1_000)
+        limit = _view_size(messages, True, "chars", None)
+        history = make_history(messages, summarizer=FakeSummaryLLM())
+        genome = ContextGenome(strategy="llm_summary", context_budget=limit,
+                               summary_tail_rounds=1)
+        trace = _RecordingTrace()
+
+        await history.refresh_view(genome, trace=trace)
+        await history.refresh_view(genome, trace=trace)
+
+        self.assertNotIn("context.compaction.stalled",
+                         [name for name, _ in trace.events])
+
     async def test_forced_budget_bypasses_the_stall_guard(self) -> None:
         # The hard gate knows the provider rejected the view: it must be able
         # to shrink even when the last compaction stalled.
@@ -1077,13 +1093,13 @@ class CrossTurnSummaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("MARK-A-4", fed)
         self.assertIn("MARK-A-5", fed)
 
-        # A turn that adds no new rounds still re-summarizes: the zero-call
-        # fast path is gone, so the snapshot is rebuilt from the previous one.
+        # A turn that adds no new rounds reuses the snapshot with no call: the
+        # segment is empty, and summarizing nothing would invent state.
         conversation.append({"role": "user", "content": "status?"})
         later = TurnHistory(conversation, summarizer=llm,
                             endpoint=EndpointFacts(echo_reasoning=True))
         await later.refresh_view(genome)
-        self.assertEqual(llm.calls, 3)
+        self.assertEqual(llm.calls, 2)
         self.assertIn("SNAP", " ".join(str(m.get("content", ""))
                                       for m in later.view))
 

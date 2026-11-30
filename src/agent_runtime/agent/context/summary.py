@@ -145,6 +145,12 @@ def _resolve_summarizer(llm: Any) -> Any:
     return llm
 
 
+def _summarizer_echo_policy(model: Any, default: bool) -> bool:
+    """The summarizer's own replay policy, or ``default`` when it has none."""
+    policy = getattr(model, "echo_reasoning", None)
+    return policy if isinstance(policy, bool) else default
+
+
 def _strip_leading_system(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Drop leading ``system`` messages.
 
@@ -287,14 +293,15 @@ async def summarize_history(messages: list[dict[str, Any]], *,
     summarizer failure or an invalid summary falls back to
     ``compact_observations``.
 
-    ``echo_reasoning`` is the *main* model's replay policy (it sizes the view);
-    ``summarizer_echo_reasoning`` is the summarizer's own, and defaults to it
-    when the caller does not know better.  They differ whenever the summarizer
-    is a different endpoint, and counting the segment with the wrong one
-    mis-sizes the retry cap.
+    ``echo_reasoning`` is the *main* model's replay policy: it sizes the view
+    gate and the deterministic fallback.  The summarizer may be a different
+    endpoint, so its own policy (``summarizer_echo_reasoning``, or the resolved
+    provider's property) sizes the segment statistics and the retry fold.
     """
-    count = (echo_reasoning if summarizer_echo_reasoning is None
-             else summarizer_echo_reasoning)
+    # Two rulers: the view gate and the fallback fold size the MAIN model's
+    # request; the segment statistics and the retry fold size the SUMMARIZER's
+    # input.  They differ whenever the summarizer is a different endpoint.
+    count = echo_reasoning
     cap_chars = (summarizer_input_cap_chars
                  or DEFAULT_SUMMARIZER_INPUT_CAP_CHARS)
     # Provenance of the budget, echoed on every summary event: a mis-sized
@@ -350,6 +357,29 @@ async def summarize_history(messages: list[dict[str, Any]], *,
                 user_chars += len(content)
     preserved.reverse()  # restore chronological order
 
+    if not segment:
+        # Nothing new since the last snapshot (the tail already covers it, or
+        # the boundary reached the tail start).  Summarizing an empty segment
+        # would ask the model to invent state, so reuse the snapshot instead.
+        if previous_summary is not None:
+            summary_msg = runtime_user_message(
+                SUMMARY_PREFIX + previous_summary, kind="summary")
+            return leading + [summary_msg] + preserved + tail
+        return messages
+
+    # Resolve the summarizer once: its own replay policy decides how the
+    # segment is counted, and the same instance serves both attempts.  A
+    # factory that cannot build a provider is a summarizer failure, not a turn
+    # failure: hand the original through so the call path reports the real
+    # error and falls back.
+    try:
+        model = _resolve_summarizer(llm)
+    except Exception:
+        model = llm
+    summarizer_count = (summarizer_echo_reasoning
+                        if summarizer_echo_reasoning is not None
+                        else _summarizer_echo_policy(model, echo_reasoning))
+
     summarizer_input = list(segment)
 
     summary: str | None = None
@@ -360,21 +390,21 @@ async def summarize_history(messages: list[dict[str, Any]], *,
     last_prompt_tokens = 0
     last_completion_tokens = 0
     used_capped_input = False
-    full_input_chars = total_chars(summarizer_input, count)
+    full_input_chars = total_chars(summarizer_input, summarizer_count)
     for attempt in (1, 2):
         attempt_input = summarizer_input
         if attempt == 2 and full_input_chars > cap_chars:
             # Retry on a folded copy: same pairs/users, old observations shrunk.
             attempt_input = compact_observations(
                 summarizer_input, budget=cap_chars,
-                exempt_tools=exempt_tools, echo_reasoning=count)
+                exempt_tools=exempt_tools, echo_reasoning=summarizer_count)
             used_capped_input = True
         try:
             call = await _generate_summary(
                 attempt_input, previous_summary=previous_summary,
                 summary_max_tokens=summary_max_tokens,
                 summary_reasoning_effort=summary_reasoning_effort,
-                prompt=prompt, llm=llm)
+                prompt=prompt, llm=model)
             summary = call.content
             last_finish_reason = call.finish_reason
             last_reasoning_chars = call.reasoning_chars
@@ -398,7 +428,7 @@ async def summarize_history(messages: list[dict[str, Any]], *,
                            error=str(exc)[:500], error_type=type(exc).__name__,
                            summarizer_input_chars=full_input_chars,
                            summarizer_input_chars_capped=total_chars(
-                               attempt_input, count),
+                               attempt_input, summarizer_count),
                            input_capped=used_capped_input,
                            summarizer_input_count=len(summarizer_input),
                            boundary=boundary, char_budget=char_budget,
@@ -431,7 +461,7 @@ async def summarize_history(messages: list[dict[str, Any]], *,
                                          + summarizer_completion_tokens),
                            summarizer_input_chars=full_input_chars,
                            summarizer_input_chars_capped=total_chars(
-                               attempt_input, count),
+                               attempt_input, summarizer_count),
                            input_capped=used_capped_input,
                            summarizer_input_count=len(summarizer_input),
                            boundary=boundary, char_budget=char_budget,

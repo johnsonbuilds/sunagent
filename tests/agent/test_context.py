@@ -580,6 +580,89 @@ class SummarizeHistoryTests(unittest.IsolatedAsyncioTestCase):
         self.assertGreater(sizes[True], sizes[False])
         self.assertEqual((sizes[True] - sizes[False]) % 1_000, 0)
 
+    async def test_view_gate_uses_the_main_model_echo_policy(self) -> None:
+        # The summarizer's policy must not decide whether the MAIN view is over
+        # budget: with echo=True on the main model this view is over, with the
+        # summarizer's echo=False it would look under and skip compaction.
+        messages = build_rounds(4, 100)
+        for message in messages:
+            if message["role"] == "assistant":
+                message["reasoning_content"] = "r" * 1_000
+        llm = FakeSummaryLLM()
+
+        result = await summarize_history(
+            messages, budget=1_000, tail_rounds=2, llm=llm,
+            echo_reasoning=True, summarizer_echo_reasoning=False)
+
+        self.assertEqual(llm.call_count, 1)
+        self.assertIsNot(result, messages)
+
+    async def test_empty_segment_reuses_the_snapshot_without_a_call(self) -> None:
+        # The boundary already reached the tail start: nothing new to
+        # summarize, and an empty segment would make the model invent state.
+        messages = build_rounds(4, 50)
+        llm = FakeSummaryLLM()
+
+        view = await summarize_history(
+            messages, budget=1, tail_rounds=2, boundary=len(messages),
+            previous_summary=FakeSummaryLLM().summary, llm=llm)
+
+        self.assertEqual(llm.call_count, 0)
+        self.assertTrue(any(str(m.get("content", "")).startswith(SUMMARY_PREFIX)
+                            for m in view))
+
+    async def test_empty_segment_without_a_snapshot_returns_the_history(self) -> None:
+        messages = build_rounds(4, 50)
+        llm = FakeSummaryLLM()
+
+        result = await summarize_history(messages, budget=1, tail_rounds=2,
+                                         boundary=len(messages), llm=llm)
+
+        self.assertEqual(llm.call_count, 0)
+        self.assertIs(result, messages)
+
+    async def test_lazy_summarizer_factory_is_built_once(self) -> None:
+        # Production passes a factory, not a provider: it must be resolved once
+        # and reused, not rebuilt per attempt.
+        built: list[FakeSummaryLLM] = []
+
+        def factory() -> FakeSummaryLLM:
+            built.append(FakeSummaryLLM())
+            return built[-1]
+
+        await summarize_history(build_rounds(10, 5_000), budget=1_000,
+                                tail_rounds=2, llm=factory)
+
+        self.assertEqual(len(built), 1)
+        self.assertEqual(built[0].call_count, 1)
+
+    async def test_lazy_summarizer_policy_is_read_from_the_built_provider(self) -> None:
+        # A factory has no ``echo_reasoning`` attribute, so the policy has to
+        # come from the provider it builds.
+        class Echoing(FakeSummaryLLM):
+            echo_reasoning = True
+
+        class Silent(FakeSummaryLLM):
+            echo_reasoning = False
+
+        messages = build_rounds(10, 5_000)
+        for message in messages:
+            if message["role"] == "assistant":
+                message["reasoning_content"] = "r" * 1_000
+        sizes: dict[bool, int] = {}
+        for policy in (False, True):
+            provider = Echoing if policy else Silent
+            trace = _RecordingTrace()
+            await summarize_history(
+                messages, budget=1_000, tail_rounds=2, trace=trace,
+                llm=lambda provider=provider: provider(summary=""),
+                echo_reasoning=True)
+            name, data = trace.events[0]
+            self.assertEqual(name, "context.llm_summary.invalid")
+            sizes[policy] = data["summarizer_input_chars"]
+
+        self.assertGreater(sizes[True], sizes[False])
+
     async def test_budget_provenance_is_echoed_on_the_events(self) -> None:
         trace = _RecordingTrace()
         await summarize_history(

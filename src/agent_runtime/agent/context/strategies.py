@@ -95,10 +95,10 @@ async def _llm_summary_strategy(
         prompt=request.prompt, trace=request.trace,
         iteration=request.iteration, llm=request.summarizer,
         echo_reasoning=budget.echo_reasoning,
-        # The summarizer may be a different endpoint than the main model, so
-        # its own replay policy decides how the segment is counted.
-        summarizer_echo_reasoning=getattr(request.summarizer,
-                                           "echo_reasoning", None),
+        # The summarizer may be a different endpoint than the main model.  Its
+        # replay policy is read from the resolved provider inside
+        # ``summarize_history``: ``request.summarizer`` is usually a lazy
+        # factory, so reading the attribute here would always yield ``None``.
         # The retry cap is a model-quality bound, but it must never exceed the
         # window the budget was derived from.
         summarizer_input_cap_chars=min(DEFAULT_SUMMARIZER_INPUT_CAP_CHARS,
