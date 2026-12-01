@@ -216,12 +216,30 @@ class WebUIChannelTests(unittest.TestCase):
         self.assertEqual([segment["type"] for segment in channel.segments],
                          ["assistant", "tool"])
 
+    def test_tool_segment_keeps_the_arguments_the_diff_needs(self) -> None:
+        # The web UI renders an edit call's diff from these arguments alone,
+        # so the segment has to carry both sides of the edit verbatim.
+        arguments = {"path": "a.py", "old_text": "x = 1\n",
+                     "new_text": "x = 2\n"}
+        collected = frames([
+            event("agent.started"),
+            event("tool.started", {"tool": "edit_file",
+                                   "arguments": arguments}, call_id="c1"),
+            event("tool.completed", {"result": {"path": "a.py"}},
+                  call_id="c1"),
+        ])
+        segment = by_type(collected, "segment")[0]["segment"]
+        self.assertEqual(segment["tool"], "edit_file")
+        self.assertEqual(segment["arguments"], arguments)
+
 
 class DescribeToolTests(unittest.TestCase):
     def test_known_tools_get_a_short_summary(self) -> None:
         cases = [
             ("run_command", {"command": "ls -la"}, "$ ls -la"),
             ("write_file", {"path": "a.py", "content": "x"}, "write a.py (1 chars)"),
+            ("edit_file", {"path": "a.py", "old_text": "x", "new_text": "y"},
+             "edit a.py"),
             ("grep_search", {"pattern": "todo"}, "grep todo"),
             ("find_symbol", {"name": "main"}, "symbol main"),
             ("apply_patch", {"path": "a.py", "edits": [

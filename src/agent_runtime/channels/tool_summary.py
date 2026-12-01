@@ -44,6 +44,8 @@ def describe_tool(tool: str | None, arguments: Any, *,
         return f"{prefix}symbol {arguments.get('name')}"
     if tool == "find_references":
         return f"{prefix}refs {arguments.get('name')}"
+    if tool == "edit_file":
+        return f"edit {arguments.get('path')}"
     if tool == "apply_patch":
         edits = arguments.get("edits")
         if isinstance(edits, list):
