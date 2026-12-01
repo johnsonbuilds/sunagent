@@ -1,12 +1,13 @@
 "use client";
 
-import { useState, type RefObject } from "react";
+import { useMemo, useState, type RefObject } from "react";
 
 import { render as renderMarkdown } from "@/lib/markdown";
 import { useI18n, type MessageKey } from "@/lib/i18n";
 import { useToast } from "@/lib/stores/toast";
 import type { Segment, TextSegment, ToolSegment } from "@/lib/types";
 import { CopyIcon, BranchIcon, EmptyMark } from "./Icons";
+import ToolDiff, { type ToolEdit } from "./ToolDiff";
 
 const SUGGESTIONS: MessageKey[] = [
   "suggestionFiles",
@@ -156,6 +157,44 @@ function ThinkingCard({ text }: { text: string }) {
   );
 }
 
+/**
+ * The edit pairs of a file-editing tool call, or null for every other tool.
+ *
+ * The call's own arguments carry both sides of each edit, so the card can
+ * render a diff without reading the file or knowing where the snippet sits.
+ */
+function editPairs(
+  block: ToolSegment,
+): { path: string; edits: ToolEdit[] } | null {
+  const args = block.arguments;
+  if (!args || typeof args !== "object") return null;
+  const path = typeof args.path === "string" ? args.path : "";
+  if (!path) return null;
+
+  if (block.tool === "edit_file") {
+    const oldText = args.old_text;
+    const newText = args.new_text;
+    if (typeof oldText !== "string" || typeof newText !== "string") return null;
+    return { path, edits: [{ old_text: oldText, new_text: newText }] };
+  }
+
+  if (block.tool === "apply_patch") {
+    const raw = args.edits;
+    if (!Array.isArray(raw)) return null;
+    const edits: ToolEdit[] = [];
+    for (const item of raw) {
+      if (!item || typeof item !== "object") return null;
+      const pair = item as Record<string, unknown>;
+      if (typeof pair.old_text !== "string") return null;
+      if (typeof pair.new_text !== "string") return null;
+      edits.push({ old_text: pair.old_text, new_text: pair.new_text });
+    }
+    return edits.length > 0 ? { path, edits } : null;
+  }
+
+  return null;
+}
+
 function ToolCard({ block }: { block: ToolSegment }) {
   const [open, setOpen] = useState(false);
   const { t } = useI18n();
@@ -163,6 +202,7 @@ function ToolCard({ block }: { block: ToolSegment }) {
   const args = block.arguments;
   const hasArgs =
     args && typeof args === "object" && Object.keys(args).length > 0;
+  const edit = useMemo(() => editPairs(block), [block]);
 
   let meta = "";
   if (block.duration !== null && block.duration !== undefined) {
@@ -179,7 +219,10 @@ function ToolCard({ block }: { block: ToolSegment }) {
   }
 
   return (
-    <div className={`tool-card${open ? " open" : ""}`} data-status={status}>
+    <div
+      className={`tool-card${open ? " open" : ""}${edit ? " is-diff" : ""}`}
+      data-status={status}
+    >
       <button
         type="button"
         className="tool-head"
@@ -192,7 +235,10 @@ function ToolCard({ block }: { block: ToolSegment }) {
         <span className="tool-caret">›</span>
       </button>
       <div className="tool-body">
-        {hasArgs ? (
+        {edit ? (
+          // Mounted on first open: a collapsed card costs no diff work.
+          open ? <ToolDiff path={edit.path} edits={edit.edits} /> : null
+        ) : hasArgs ? (
           <div className="tool-args">
             {Object.keys(args).map((key) => (
               <div className="tool-arg" key={key}>

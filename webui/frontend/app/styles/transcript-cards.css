@@ -206,3 +206,71 @@
   white-space: pre-wrap;
 }
 
+/* ------------------------------------------------------- tool diff card */
+
+/* An edit call's body is a diff, so it gets more room than an output dump. */
+.tool-card.is-diff.open .tool-body { max-height: 60vh; }
+
+.tool-diff-scroll {
+  border-top: 1px solid var(--border);
+  overflow-x: auto;
+}
+
+/* One grid for the whole diff, so the two code columns line up on every
+   row.  Each column is at least as wide as its longest line, and the
+   wrapper above scrolls sideways instead of cutting lines off. */
+.tool-diff {
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(max-content, 1fr);
+  align-items: stretch;
+  width: max-content;
+  min-width: 100%;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  line-height: 18px;
+}
+
+.tool-diff-hunk,
+.tool-diff-row { display: contents; }
+
+.tool-diff-head,
+.tool-diff-note { grid-column: 1 / -1; }
+
+.tool-diff-head {
+  padding: 3px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-subtle);
+  color: var(--info);
+  font-size: var(--meta-size);
+}
+
+.tool-diff-note {
+  padding: 3px 10px;
+  color: var(--muted);
+  font-style: italic;
+}
+
+.tool-diff-row > :nth-child(2) { border-left: 1px solid var(--border); }
+
+.tool-diff-cell {
+  min-width: 0;
+  padding: 0 8px;
+  white-space: pre;
+  tab-size: 4;
+}
+
+.tool-diff-cell.kind-add {
+  background: var(--diff-add-bg);
+  color: var(--diff-add-text);
+}
+
+.tool-diff-cell.kind-del {
+  background: var(--diff-del-bg);
+  color: var(--diff-del-text);
+}
+
+.tool-diff-cell.kind-empty {
+  background: var(--surface-subtle);
+  opacity: 0.45;
+}
+
