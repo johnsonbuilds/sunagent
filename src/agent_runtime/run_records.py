@@ -251,7 +251,7 @@ class RunConfig:
 class RunMetrics:
     """The measurements of one run (``run.metrics``, one per JSONL line).
 
-    Join keys live here too: the evaluation index reads ``runs.jsonl`` alone and
+    Join keys live here too: the observation index reads ``runs.jsonl`` alone and
     must be able to slice without opening traces.
     """
 

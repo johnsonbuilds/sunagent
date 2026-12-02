@@ -29,7 +29,7 @@ from dotenv import load_dotenv
 
 from agent_runtime import storage
 from agent_runtime.agent import RunTrace, run_turn
-from agent_runtime.diagnosis import delete_bundle
+from agent_runtime import storage
 from agent_runtime.runtime_config import RuntimeConfig, resolve_echo_reasoning
 from agent_runtime.channels.webui import WebUIChannel
 from agent_runtime.events import EventEmitter
@@ -53,13 +53,11 @@ from .board import (
     BoardStore,
     BoardValidationError,
 )
-from .evaluation import (
+from .observation import (
     DEFAULT_RANGE,
-    DIAGNOSIS_ORIGINS,
-    DiagnosisPlan,
-    EvaluationError,
-    EvaluationNotFound,
-    EvaluationStore,
+    ObservationError,
+    ObservationNotFound,
+    ObservationStore,
 )
 from .executor import BoardExecutor, RunRequest, TurnOutcome
 from .sessions import STREAM_STOP, Session, SessionStore
@@ -196,17 +194,6 @@ class ExecutorStateRequest(BaseModel):
     paused: bool
 
 
-class DiagnoseRequest(BaseModel):
-    """A diagnosis of one task, run, or cohort.
-
-    ``target`` is validated by the evaluation store, not here: the shapes
-    differ (``id`` vs ``filters``) and the store owns the rule.
-    """
-
-    target: dict[str, Any]
-    force: bool = False
-
-
 class AgentRunner:
     """Defaults shared by every web UI session."""
 
@@ -214,11 +201,8 @@ class AgentRunner:
         self.runtime = runtime if runtime is not None else RuntimeConfig.from_env()
         self.catalog: ModelCatalog = load_model_catalog()
         self.harness: HarnessSpec = self._resolve_harness()
-        # ``internal: true`` harnesses (the diagnosis one) still resolve by
-        # id, but never show up in the picker or in ``/api/config``.
-        listed = list_harnesses(include_internal=False)
-        if not self.harness.internal and not any(
-                spec.id == self.harness.id for spec in listed):
+        listed = list_harnesses()
+        if not any(spec.id == self.harness.id for spec in listed):
             listed = [self.harness, *listed]
         self.harnesses: list[HarnessSpec] = listed
         self.stream = self.runtime.streaming
@@ -329,10 +313,9 @@ def create_app(store: SessionStore | None = None,
         run_turn=run_board_task,
     )
 
-    # The evaluation index reads the run metrics, the board event stream,
-    # the session store, and the benchmark records; it is refreshed
-    # lazily on the first query after a write.
-    evaluation = EvaluationStore(sessions, tasks)
+    # The observation index reads the run metrics and joins them to the
+    # session store; it is refreshed lazily on the first query after a write.
+    observation = ObservationStore(sessions)
 
     def board_snapshot() -> dict[str, Any]:
         return {**tasks.snapshot(sessions), "executor": executor.status()}
@@ -357,7 +340,7 @@ def create_app(store: SessionStore | None = None,
     app.state.executor = executor
     app.state.runner = runner
     app.state.workspace = browser
-    app.state.evaluation = evaluation
+    app.state.observation = observation
     _APPS.add(app)
 
     if credentials is not None:
@@ -689,113 +672,35 @@ def create_app(store: SessionStore | None = None,
         return {"board": board_snapshot(), "detail": detail,
                 "deferred": deferred}
 
-    @app.get("/api/evaluation/overview")
-    async def evaluation_overview(
+    @app.get("/api/observation/sessions")
+    async def observation_sessions(
             range_: str = Query(DEFAULT_RANGE, alias="range"),
             origin: str | None = None,
-            harness: str | None = None,
-            model: str | None = None) -> dict[str, Any]:
-        """Run-level KPIs, sliced by ``origin`` (never by ``task_id``)."""
-        return await asyncio.to_thread(
-            _evaluation_call, evaluation.overview,
-            origins=_parse_origins(origin), range_=range_,
-            harness=harness, model=model)
-
-    @app.get("/api/evaluation/board-overview")
-    async def evaluation_board_overview(
-            range_: str = Query(DEFAULT_RANGE, alias="range")) -> dict[str, Any]:
-        """Board outcome: TSR / first pass / rework / funnel / artifacts."""
-        return await asyncio.to_thread(
-            _evaluation_call, evaluation.board_overview, range_=range_)
-
-    @app.get("/api/evaluation/benchmarks")
-    async def evaluation_benchmarks() -> dict[str, Any]:
-        """Harbor benchmark records, kept in their own view."""
-        return await asyncio.to_thread(
-            _evaluation_call, evaluation.benchmarks)
-
-    @app.get("/api/evaluation/tasks")
-    async def evaluation_tasks(
-            range_: str = Query(DEFAULT_RANGE, alias="range"),
-            status: str | None = None,
             harness: str | None = None,
             model: str | None = None,
-            origin: str | None = None,
             q: str | None = None,
             sort: str = "updated_at",
             order: str = "desc",
             page: int = 1,
             page_size: int = 50) -> dict[str, Any]:
+        """One row per session: tools, time spent, tokens and cache hits."""
         return await asyncio.to_thread(
-            _evaluation_call, evaluation.tasks,
-            range_=range_, status=status, harness=harness, model=model,
-            origins=_parse_origins(origin), query=q, sort=sort, order=order,
+            _observation_call, observation.sessions,
+            range_=range_, origins=_parse_origins(origin), harness=harness,
+            model=model, query=q, sort=sort, order=order,
             page=page, page_size=page_size)
 
-    @app.get("/api/evaluation/tasks/{task_id}")
-    async def evaluation_task_detail(task_id: str) -> dict[str, Any]:
+    @app.get("/api/observation/sessions/{session_id}")
+    async def observation_session_detail(session_id: str) -> dict[str, Any]:
+        """Runs, tool table, context events and the run timeline."""
         return await asyncio.to_thread(
-            _evaluation_call, evaluation.task_detail, task_id)
+            _observation_call, observation.session_detail, session_id)
 
-    @app.get("/api/evaluation/runs/{run_id}")
-    async def evaluation_run_detail(run_id: str) -> dict[str, Any]:
-        """``run.metrics`` plus a bounded trace digest (never the payloads)."""
-        return await asyncio.to_thread(
-            _evaluation_call, evaluation.run_detail, run_id)
-
-    @app.post("/api/evaluation/diagnose")
-    async def evaluation_diagnose(payload: DiagnoseRequest) -> dict[str, Any]:
-        """Open a diagnosis conversation for one target (manual, one turn).
-
-        The session is an ordinary conversation (``origin=diagnosis``) so it
-        shows up in the sidebar, can be questioned further, and can be
-        re-run with another model.  Nothing here is scheduled: only this
-        call starts a diagnosis.
-        """
-        model = _diagnosis_model(runner)
-        plan = await asyncio.to_thread(_evaluation_call, evaluation.diagnose,
-                                       payload.target, model=model,
-                                       force=payload.force)
-        if plan.duplicate:
-            return {"duplicate": True,
-                    "existing_session_id": plan.existing_session_id,
-                    "bundle_hash": plan.bundle_hash,
-                    "diagnosis_id": plan.diagnosis_id}
-        session = plan.session
-        assert session is not None
-        try:
-            snapshot = _resolve_snapshot(session, runner)
-            trace, events, channel, run_id = _prepare_turn(
-                session, plan.message, snapshot, sessions)
-        except Exception:
-            # Nothing ran: a roster/model problem must not leave a session
-            # without a report (it would block ``duplicate`` checks forever)
-            # or an orphan bundle behind.
-            sessions.delete(session.id)
-            if plan.diagnosis_id:
-                delete_bundle(plan.diagnosis_id, evaluation.diagnosis_dir)
-            raise
-        task = asyncio.create_task(
-            _execute_turn(session, plan.message, snapshot, trace, events,
-                          channel, sessions))
-        session.task = task
-        return {"duplicate": False, "session_id": session.id,
-                "bundle_hash": plan.bundle_hash,
-                "diagnosis_id": plan.diagnosis_id, "run_id": run_id,
-                "bundle_path": plan.bundle_path}
-
-    @app.get("/api/evaluation/diagnoses")
-    async def evaluation_diagnoses(
-            task_id: str | None = None) -> dict[str, Any]:
-        """Diagnosis sessions linked to a task through ``Session.target``."""
-        return await asyncio.to_thread(
-            _evaluation_call, evaluation.diagnoses, task_id=task_id)
-
-    @app.post("/api/evaluation/refresh")
-    async def evaluation_refresh() -> dict[str, Any]:
+    @app.post("/api/observation/refresh")
+    async def observation_refresh() -> dict[str, Any]:
         """Rebuild the in-memory index from disk."""
         return await asyncio.to_thread(
-            evaluation.refresh, force=True)
+            observation.refresh, force=True)
 
     @app.get("/api/workspace/tree")
     async def workspace_tree(path: str = "",
@@ -870,8 +775,7 @@ def _prepare_turn(session: Session, message: str, snapshot: TurnSnapshot,
 
     A board run arrives with its own ``run_id``; a chat turn gets a fresh
     one.  The trace carries the same join keys as ``runs.jsonl`` so the
-    two can always be matched, and ``origin`` comes from the session (a
-    diagnosis follow-up must not be counted as a plain chat run).
+    two can always be matched, and ``origin`` comes from the session.
     """
     run_id = run_id or f"run-{uuid4().hex[:12]}"
     trace = RunTrace(run_id=run_id,
@@ -969,10 +873,6 @@ async def _execute_turn(session: Session, message: str,
             session.busy = False
             session.updated_at = time.time()
             session.task = None
-            # A diagnosis report is its first *successful* answer: later
-            # follow-up turns append more assistant segments, and a run that
-            # failed midway must not freeze a half-written one.
-            _mark_diagnosis_report(session, outcome)
             store.save(session)
 
 
@@ -997,44 +897,6 @@ async def _record_run_metrics(trace: RunTrace, outcome: TurnOutcome | None,
     except Exception:
         logger.exception("webui.run.metrics_failed session=%s run=%s",
                          session.id, trace.run_id)
-
-
-def _mark_diagnosis_report(session: Session,
-                           outcome: TurnOutcome | None) -> None:
-    """Freeze the first completed answer of a diagnosis session.
-
-    Only a completed turn with non-empty text can be the report: a run that
-    errored, was cancelled, or streamed a preamble before failing leaves an
-    unfrozen session that can be diagnosed again.  ``mark_report_segment``
-    ignores later calls, so a follow-up cannot replace the report.
-    """
-    if outcome is None or outcome.status != "completed":
-        return
-    if session.origin not in DIAGNOSIS_ORIGINS or session.report_segment_id:
-        return
-    for segment in reversed(session.segments):
-        if segment.get("type") != "assistant":
-            continue
-        if not str(segment.get("content") or "").strip():
-            continue
-        session.mark_report_segment(str(segment.get("id") or ""))
-        return
-
-
-def _diagnosis_model(runner: AgentRunner) -> str:
-    """Catalog id a diagnosis runs on (``AGENT_RUNTIME_DIAGNOSIS_MODEL``).
-
-    The variable holds a catalog ``id``, not a wire model name: the entry
-    carries its own endpoint and key, so a diagnosis can be pointed at a
-    stronger model than the default without duplicating secrets.
-    """
-    raw = (os.getenv("AGENT_RUNTIME_DIAGNOSIS_MODEL") or "").strip()
-    if not raw:
-        return runner.catalog.default
-    try:
-        return runner.catalog.require(raw).id
-    except ModelCatalogError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _metrics_status(outcome: TurnOutcome | None) -> str:
@@ -1079,14 +941,14 @@ def _parse_origins(raw: str | None) -> tuple[str, ...] | None:
     return parts or None
 
 
-def _evaluation_call(call: Callable[..., Any], *args: Any,
+def _observation_call(call: Callable[..., Any], *args: Any,
                      **kwargs: Any) -> Any:
-    """Run one evaluation query, mapping its failures to HTTP."""
+    """Run one observation query, mapping its failures to HTTP."""
     try:
         return call(*args, **kwargs)
-    except EvaluationNotFound as exc:
+    except ObservationNotFound as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except EvaluationError as exc:
+    except ObservationError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
@@ -1109,15 +971,9 @@ def _require_model(catalog: ModelCatalog, model_id: str) -> None:
 
 def _require_harness(harness_id: str) -> HarnessSpec:
     try:
-        spec = resolve_harness(harness_id)
+        return resolve_harness(harness_id)
     except HarnessError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if spec.internal:
-        # The diagnosis harness is not a choice a user or a board task
-        # makes; a diagnosis opens it through /api/evaluation/diagnose.
-        raise HTTPException(status_code=400,
-                            detail=f"harness {spec.id!r} is not selectable")
-    return spec
 
 
 def _resolve_snapshot(session: Session, runner: AgentRunner) -> TurnSnapshot:

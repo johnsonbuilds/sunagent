@@ -18,11 +18,11 @@ export default function Section({
   children,
 }: SectionProps) {
   return (
-    <section className={`eval-section${className ? ` ${className}` : ""}`}>
-      <header className="eval-section-head">
-        <h2 className="eval-section-title">{title}</h2>
-        {hint ? <span className="eval-section-hint">{hint}</span> : null}
-        {actions ? <div className="eval-section-actions">{actions}</div> : null}
+    <section className={`obs-section${className ? ` ${className}` : ""}`}>
+      <header className="obs-section-head">
+        <h2 className="obs-section-title">{title}</h2>
+        {hint ? <span className="obs-section-hint">{hint}</span> : null}
+        {actions ? <div className="obs-section-actions">{actions}</div> : null}
       </header>
       {children}
     </section>

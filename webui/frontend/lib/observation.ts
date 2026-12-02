@@ -1,4 +1,4 @@
-import type { EvalTab, Ratio } from "@/lib/types";
+import type { ObsLatency, Ratio } from "@/lib/types";
 
 /** Every formatter renders "no sample" as an em dash, never as a zero. */
 export const NO_VALUE = "—";
@@ -35,11 +35,6 @@ export function formatBytes(value: number | null | undefined): string {
   return `${Math.round(value)}B`;
 }
 
-/** ``2026-11-20`` → ``11-20`` (the chart axis has no room for the year). */
-export function shortDay(day: string): string {
-  return day.length > 5 ? day.slice(5) : day;
-}
-
 export function formatDayTime(epoch: number | null | undefined): string {
   if (!epoch) return NO_VALUE;
   const date = new Date(epoch * 1000);
@@ -48,26 +43,36 @@ export function formatDayTime(epoch: number | null | undefined): string {
     `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-export const EVAL_TABS: EvalTab[] = [
-  "overview",
-  "validity",
-  "process",
-  "efficiency",
-  "reliability",
-  "tasks",
-  "benchmarks",
-  "diagnosis",
-];
+/** A run id is long enough that a table only has room for its tail. */
+export function shortRunId(runId: string): string {
+  return runId.length > 12 ? `…${runId.slice(-8)}` : runId;
+}
 
-export const EVAL_RANGES = ["24h", "7d", "30d", "90d", "all"] as const;
+export const OBS_RANGES = ["24h", "7d", "30d", "90d", "all"] as const;
 
-export const EVAL_ORIGINS = ["webui", "cli", "harbor"] as const;
+export const OBS_ORIGINS = ["webui", "cli", "harbor"] as const;
 
-const CHART_MAX_POINTS = 60;
+/** Where a session's wall time went, in the order the bar draws it. */
+const TIME_SEGMENTS = [
+  { key: "llm", tone: "llm" },
+  { key: "tool", tone: "tool" },
+  { key: "summarizer", tone: "summary" },
+  { key: "overhead", tone: "overhead" },
+] as const;
 
-/** Keep the newest ``CHART_MAX_POINTS`` samples so the SVG stays readable. */
-export function trimSeries<T>(points: T[]): T[] {
-  return points.length > CHART_MAX_POINTS
-    ? points.slice(points.length - CHART_MAX_POINTS)
-    : points;
+export interface TimeShare {
+  key: string;
+  tone: string;
+  value: number;
+  /** Fraction of the run time, 0…1; ``0`` when nothing was spent. */
+  share: number;
+}
+
+/** Split ``duration_ms`` into LLM / tool / summarizer / overhead shares. */
+export function timeShares(latency: ObsLatency, duration: number): TimeShare[] {
+  const total = duration > 0 ? duration : 0;
+  return TIME_SEGMENTS.map(({ key, tone }) => {
+    const value = Math.max(0, latency[key as keyof ObsLatency] ?? 0);
+    return { key, tone, value, share: total > 0 ? value / total : 0 };
+  });
 }

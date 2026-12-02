@@ -13,7 +13,6 @@ from dataclasses import dataclass, replace
 
 from agent_runtime.agent.llm_request import ChatModel
 from agent_runtime.agent.turn_factory import SummarizerFactory
-from agent_runtime.diagnosis import EVALUATION_HARNESS_ID, diagnosis_tool_specs
 from agent_runtime.harness import HarnessSpec, resolve_harness
 from agent_runtime.model_catalog import ModelCatalog, ModelEntry
 from agent_runtime.providers import OpenAICompatibleLLM
@@ -49,16 +48,9 @@ def _summarizer_factory(runtime: RuntimeConfig) -> SummarizerFactory:
 
 
 def _turn_tools(harness: HarnessSpec, runtime: RuntimeConfig) -> ToolExecutor:
-    """Tools of one harness, plus the read-only diagnosis tools.
-
-    The extra specs are named in ``harnesses/evaluation-v1.yaml``; a
-    generic harness never advertises ``read_trace`` / ``search_trace`` /
-    ``read_diagnosis``, so a task agent cannot read the recorded evidence.
-    """
-    extra = (diagnosis_tool_specs()
-             if harness.id == EVALUATION_HARNESS_ID else None)
+    """Tools of one harness, filtered by its ``tools.enabled`` gene."""
     return create_default_registry(enabled=list(harness.tools.enabled),
-                                   extra_specs=extra, runtime=runtime)
+                                   runtime=runtime)
 
 
 def resolve_turn(*, catalog: ModelCatalog, model_id: str | None,

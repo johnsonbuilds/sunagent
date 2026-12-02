@@ -8,7 +8,7 @@ plus one line in :func:`builtin_tool_specs`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any, Protocol
 
 from agent_runtime.execution.base import ShellExecutor, Workspace
@@ -113,7 +113,6 @@ def builtin_tool_specs(executor: ShellExecutor | None = None,
 def create_default_registry(executor: ShellExecutor | None = None,
                             enabled: list[str] | None = None,
                             workspace: Workspace | None = None, *,
-                            extra_specs: Sequence[ToolSpec] | None = None,
                             runtime: "RuntimeConfig | None" = None,
                             ) -> ToolRegistry:
     """Build the tool registry, optionally filtered by the harness gene.
@@ -125,11 +124,6 @@ def create_default_registry(executor: ShellExecutor | None = None,
     carried on the registry, so every tool and the observation spiller
     share one instance.
 
-    ``extra_specs`` are tools that live outside the built-ins — the
-    diagnosis harness's read-only ``read_trace`` / ``search_trace`` /
-    ``read_diagnosis``.  They must be named in the harness gene to be
-    exposed, so a generic registry never learns their names.
-
     ``runtime`` supplies the guard policy / workspace root when the
     caller has a resolved ``RuntimeConfig``; omitting it resolves the
     environment once inside the defaults.
@@ -139,12 +133,9 @@ def create_default_registry(executor: ShellExecutor | None = None,
     file_workspace = (workspace if workspace is not None
                       else LocalWorkspace(runtime=runtime))
     specs = builtin_tool_specs(shell_executor, file_workspace, runtime)
-    extras = list(extra_specs or [])
     by_name = {spec.name: spec for spec in specs}
-    for spec in extras:
-        by_name.setdefault(spec.name, spec)
     if enabled is None:
-        return ToolRegistry([*specs, *extras], workspace=file_workspace)
+        return ToolRegistry(specs, workspace=file_workspace)
     unknown = [name for name in enabled if name not in by_name]
     if unknown:
         raise ValueError(f"Unknown tools in harness: {unknown}")

@@ -79,17 +79,13 @@ webui/frontend/
       IconRail.tsx             # 从 state 改为 pathname 驱动
       Sidebar.tsx              # panel 由路由表决定
       panels.tsx               # PanelId → 组件映射
-    evaluation/                # 评测页图表与抽屉（无第三方图表库）
-      EvaluationKpis.tsx       # KPI 带：ratioCard 支持 invert（越低越好）
-      EvaluationFunnel.tsx
-      BarList.tsx              # value 可为 null，渲染 —
-      StackedBars.tsx
-      Histogram.tsx
-      TrendChart.tsx
-      TaskTable.tsx            # 列与 SORTABLE 一一对应
-      TaskDetailDrawer.tsx     # Esc 关闭
-      RunTimeline.tsx
-      DiagnosisPanel.tsx
+    observation/               # 观测页（无第三方图表库）
+      SessionTable.tsx         # 会话表：排序/翻页/搜索
+      SessionDetail.tsx        # 右侧详情：汇总 + 时间线 + 工具表 + 压缩事件
+      RunTimeline.tsx          # run 甘特条（纯 CSS 定位）
+      ToolTable.tsx
+      SummaryTable.tsx
+      TimeBar.tsx              # LLM/工具/压缩/其他 的占比条
       Section.tsx
     ...
   views/
@@ -97,7 +93,7 @@ webui/frontend/
     BoardPage.tsx
     SettingsPage.tsx
     FilesPage.tsx              # P3 占位
-    EvaluationPage.tsx         # 评测页（/evaluation）
+    ObservationPage.tsx        # 观测页（/observation）
     SchedulesPage.tsx          # P3 占位
   lib/
     routes.ts                  # 纯数据路由表（server-safe）
@@ -109,7 +105,7 @@ webui/frontend/
       sessions.tsx
       board.tsx
     useRestart.ts
-    useEvaluation.ts           # 评测页数据：KPI 立即刷新、任务列表独立防抖
+    useObservation.ts          # 观测页数据：列表防抖、详情按需加载
 ```
 
 ## 6. 路由设计
@@ -124,10 +120,10 @@ webui/frontend/
 import type { MessageKey } from "@/lib/i18n";
 
 export type RouteId =
-  | "chat" | "board" | "files" | "evaluation" | "schedules" | "settings";
+  | "chat" | "board" | "files" | "observation" | "schedules" | "settings";
 
 export type NavIconId =
-  | "chat" | "board" | "files" | "evaluation" | "schedules" | "settings";
+  | "chat" | "board" | "files" | "observation" | "schedules" | "settings";
 
 export type PanelId = "sessions" | "board" | null;
 
@@ -147,9 +143,9 @@ export const ROUTES: RouteDef[] = [
   // 占位页先不放侧栏面板；真实页面接入时再补 PanelId 和面板组件。
   { id: "files", path: "/files", panel: null, titleKey: "navFiles",
     nav: { labelKey: "navFiles", icon: "files" } },
-  { id: "evaluation", path: "/evaluation", panel: null,
-    titleKey: "navEvaluation",
-    nav: { labelKey: "navEvaluation", icon: "evaluation" } },
+  { id: "observation", path: "/observation", panel: null,
+    titleKey: "navObservation",
+    nav: { labelKey: "navObservation", icon: "observation" } },
   { id: "schedules", path: "/schedules", panel: null,
     titleKey: "navSchedules",
     nav: { labelKey: "navSchedules", icon: "schedules" } },
@@ -222,7 +218,7 @@ export default function Page() {
 | 聊天 | `/?session=<session_id>` |
 | 看板 | `/board`，未来 `?task=<task_id>` |
 | 文件 | `/files?path=<相对路径>` |
-| 评测 | `/evaluation`（筛选与 Tab 是页内状态，不进 URL） |
+| 观测 | `/observation`（筛选、排序、分页与选中的会话都是页内状态，不进 URL） |
 | 定时任务 | `/schedules?task=<id>` |
 | 设置 | `/settings` |
 

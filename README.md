@@ -10,7 +10,7 @@ SunAgent is a modular, provider-agnostic runtime for tool-calling agents. The en
 - Context strategies (`full_history`, `compact_observations`, `llm_summary`) with output spilling
 - Per-category LLM retries, tool-error feedback, and a context-window hard gate
 - Two event streams: internal `RunTrace` JSONL and user-facing `EventEmitter`
-- Run-level metrics index plus an evaluation page with funnels, drill-down, and model-driven diagnosis
+- Run-level metrics index plus a session-level observation page (tools, timing, tokens, cache, compaction)
 - CLI and browser UI over the same runtime; Harbor adapters for benchmarks
 
 ## Architecture
@@ -87,7 +87,7 @@ Basic auth is not encryption — keep it on localhost, use an SSH tunnel, or ter
 | `src/agent_runtime/tools/` | Shell, file, search, patch, code, and symbol tools |
 | `src/agent_runtime/harness/` | Genome schema, YAML loader, lineage CLI |
 | `src/agent_runtime/execution/` | Local/Harbor executors, workspaces, command guard |
-| `src/agent_runtime/` | Events, tracing, run metrics/config, diagnosis, memory, skills, storage, channels |
+| `src/agent_runtime/` | Events, tracing, run metrics/config, memory, skills, storage, channels |
 | `webui/` | FastAPI server, session store, static-export hosting |
 | `webui/frontend/` | Next.js front end (title bar, sidebar, transcript, composer) |
 | `harnesses/` | Versioned agent manifests |
@@ -164,50 +164,29 @@ conditions) and `run.metrics` (the measurements, appended to
 board event stream and `evaluation/records/` — nothing re-parses traces on
 demand.
 
-### The evaluation page
+### The observation page
 
-`/evaluation` in the Web UI keeps three metric families apart and never
-blends them into one success rate:
+`/observation` in the Web UI answers two questions per conversation: what it
+did (tools called, how often, how long, how many failed, what the context
+layer did) and what it cost (tokens, cache hits).
 
-| View | Endpoint | Source |
-|---|---|---|
-| Run level | `GET /api/evaluation/overview` | `metrics/runs.jsonl`, `origin in {cli, webui, harbor}` |
-| Board outcome | `GET /api/evaluation/board-overview` | `board_events.jsonl` + `board.json` |
-| Harbor outcome | `GET /api/evaluation/benchmarks` | `evaluation/records/*.json` |
+| Endpoint | Source |
+|---|---|
+| `GET /api/observation/sessions` | `metrics/runs.jsonl`, grouped by `session_id` |
+| `GET /api/observation/sessions/{id}` | that session's traces (tool table, timeline, compaction events) |
 
 Filters are `range` (`24h` / `7d` / `30d` / `90d` / `all`), `origin`,
-`harness`, and `model`; harness and model options come from the data, so they
-only list values that occur. Eight tabs: overview (funnel, acceptance and
-clean-run trends, rework reasons, top offenders, data quality), validity
-(artifact evidence, VCR, hallucinated completions), process (tool error
-kinds, iterations histogram, errors by stage), efficiency (token mix, latency
-split, tokens per day, TTFT, queue wait), reliability (errors, cancels,
-retries, summary-invalid, compactions), tasks (sortable, paged, filterable),
-benchmarks, and diagnosis history.
+`harness`, `model` and a free-text search; harness and model options come from
+the data, so they only list values that occur. The table sorts by last
+activity, runs, tool calls, failure rate, tokens or invalid summaries.
 
-Run-level KPIs: TCR, tool error rate, schema pass rate (argument validity),
-tokens per run and by kind, latency p50/p95, TTFT, retries, summary-invalid
-rate, compactions. Board KPIs: TSR, first-pass acceptance, rework rate, queue
-wait, VCR. A rate with an empty denominator renders `—`, never `0%`.
-
-Each task drills into `GET /api/evaluation/tasks/{id}` (lifecycle from the
-event stream, per-run metrics, evidence state) and each run into
-`GET /api/evaluation/runs/{id}` (trace digest: event counts, tool aggregates,
-LLM requests/retries/finish reasons, error samples, `run.config` summary — no
-payloads).
-
-### Diagnosis
-
-`POST /api/evaluation/diagnose` runs an ordinary turn on the `evaluation-v1`
-harness over a compact evidence bundle (task, up to 5 runs, per-iteration
-evidence with `event_id`s, environment, human feedback, aggregates). The model
-verifies claims against the raw trace with the read-only tools
-`read_diagnosis`, `read_trace`, and `search_trace`, then answers with four
-fixed headings — Conclusion / Root cause / Evidence / Top 5 improvements — citing `run_id` /
-`iteration` / `event_id`. Bundles live in `workspace/diagnosis/<id>/`; reports
-are the session's first assistant message. Parse failures are annotated in the
-page, never used to reject a report. Diagnosis runs are stored with
-`origin=diagnosis` and excluded from the run-level and board aggregates.
+Selecting a session opens a detail panel: totals (tokens, cache hit, TTFT,
+trace size), a stacked bar of where the wall time went (LLM / tools /
+compaction / overhead), one timeline row per run with a bar per LLM request,
+tool call and compaction, the tool table (calls, failures, failure rate, total
+time, error kinds) and the compaction/summary event table (attempts, duration,
+characters in → out, invalid reasons). A rate with an empty denominator
+renders `—`, never `0%`.
 
 ### Benchmarks
 
@@ -236,7 +215,7 @@ uv run python -m agent_runtime.harness record jobs/<job-name> \
 uv run python -m agent_runtime.harness report
 ```
 
-Details: [`docs/evaluation.md`](docs/evaluation.md),
+Details: [`docs/observation.md`](docs/observation.md),
 [`evaluation/terminal_bench/readme.md`](evaluation/terminal_bench/readme.md), and
 [`evaluation/swe_bench/readme.md`](evaluation/swe_bench/readme.md).
 
@@ -271,12 +250,12 @@ answer = await run_turn("What's the weather in Singapore?", llm, tools, trace=tr
 ```bash
 uv run pytest -q
 uv run pytest tests/agent -q       # one area while iterating
-uv run pytest tests/webui -q       # evaluation store, API, and index budgets
+uv run pytest tests/webui -q       # observation store, API, and index budgets
 ```
 
 ## Docs
 
-[`harness-manifest-and-lineage.md`](docs/harness-manifest-and-lineage.md) · [`user-facing-events-and-cli-renderer.md`](docs/user-facing-events-and-cli-renderer.md) · [`webui.md`](docs/webui.md) · [`evaluation.md`](docs/evaluation.md) · [`storage.md`](docs/storage.md) · [`agent-runtime-architecture-review.md`](docs/agent-runtime-architecture-review.md)
+[`harness-manifest-and-lineage.md`](docs/harness-manifest-and-lineage.md) · [`user-facing-events-and-cli-renderer.md`](docs/user-facing-events-and-cli-renderer.md) · [`webui.md`](docs/webui.md) · [`observation.md`](docs/observation.md) · [`storage.md`](docs/storage.md) · [`agent-runtime-architecture-review.md`](docs/agent-runtime-architecture-review.md)
 
 ## Contributing
 

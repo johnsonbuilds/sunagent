@@ -4,7 +4,7 @@ export type RouteId =
   | "chat"
   | "board"
   | "files"
-  | "evaluation"
+  | "observation"
   | "schedules"
   | "settings";
 
@@ -46,11 +46,11 @@ export const ROUTES: RouteDef[] = [
     nav: { labelKey: "navFiles", icon: "files" },
   },
   {
-    id: "evaluation",
-    path: "/evaluation",
+    id: "observation",
+    path: "/observation",
     panel: null,
-    titleKey: "navEvaluation",
-    nav: { labelKey: "navEvaluation", icon: "evaluation" },
+    titleKey: "navObservation",
+    nav: { labelKey: "navObservation", icon: "observation" },
   },
   {
     id: "schedules",

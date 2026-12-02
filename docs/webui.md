@@ -147,11 +147,7 @@ Only ids and labels cross the HTTP boundary: `/api/config` never returns
 `base_url` or `api_key`.
 
 Harness choices come from `harnesses/*.yaml` — a flat scan, so manifests
-under `harnesses/archived/` never appear in the picker.  A manifest marked
-`internal: true` (the diagnosis harness `evaluation-v1`) also stays out of
-`/api/config`, and naming it when creating a session or a board task is
-refused with a 400; it still resolves by id, which is how a diagnosis
-starts one.
+under `harnesses/archived/` never appear in the picker.
 
 ## 4. HTTP API
 
@@ -177,15 +173,9 @@ starts one.
 | `POST` | `/api/board/tasks/{id}/comments` | leave feedback and re-queue the task |
 | `POST` | `/api/board/tasks/{id}/session` | create or reuse the task's conversation |
 | `PATCH` | `/api/board/executor` | pause or resume serial task execution |
-| `GET` | `/api/evaluation/overview` | run-level KPIs/trends (`range`, `origin`, `harness`, `model`) |
-| `GET` | `/api/evaluation/board-overview` | TSR / first pass / rework / funnel / artifacts (`range`) |
-| `GET` | `/api/evaluation/benchmarks` | Harbor benchmark records (own view) |
-| `GET` | `/api/evaluation/tasks` | task rows (`range`, `status`, `harness`, `model`, `origin`, `q`, `sort`, `order`, `page`, `page_size`) |
-| `GET` | `/api/evaluation/tasks/{id}` | lifecycle, runs with metrics, evidence, diagnoses |
-| `GET` | `/api/evaluation/runs/{id}` | `run.metrics` plus a bounded trace digest |
-| `GET` | `/api/evaluation/diagnoses` | diagnosis sessions linked through `Session.target` (`task_id`), each with its frozen report |
-| `POST` | `/api/evaluation/diagnose` | start a diagnosis for `{target, force?}`; returns `session_id` / `bundle_hash` (or `duplicate` + `existing_session_id`) |
-| `POST` | `/api/evaluation/refresh` | rebuild the in-memory evaluation index |
+| `GET` | `/api/observation/sessions` | one row per session (`range`, `origin`, `harness`, `model`, `q`, `sort`, `order`, `page`, `page_size`) |
+| `GET` | `/api/observation/sessions/{id}` | runs, tool table, compaction events and the run timeline |
+| `POST` | `/api/observation/refresh` | rebuild the in-memory run index |
 | `GET` | `/api/workspace/tree` | one directory level of the workspace (`path`, `ignored`) |
 | `GET` | `/api/workspace/file` | text preview of one file (`path`) |
 | `GET` | `/api/workspace/changes` | uncommitted changes from `git status` |
@@ -450,7 +440,7 @@ conversation on the next start.
 
 `webui/frontend/` is a Next.js App Router project written in TypeScript.
 The route table in `lib/routes.ts` is the single source of truth for
-destinations (`/`, `/board`, `/files`, `/evaluation`, `/schedules`,
+destinations (`/`, `/board`, `/files`, `/observation`, `/schedules`,
 `/settings`); `app/(console)/[...slug]/page.tsx` statically generates every
 non-root path and `lib/views.tsx` maps each route id to its view. Adding a
 page means adding one route row, one view, and one entry in the registry.
@@ -486,36 +476,34 @@ rewrites `/api` to `http://127.0.0.1:8000`.
 See `docs/webui-frontend.md` for the architecture, state layering, and the
 checklist to follow when adding a page.
 
-### The evaluation page
+### The observation page
 
-`/evaluation` (`views/EvaluationPage.tsx`) reads the three evaluation views
-through `lib/useEvaluation.ts` and keeps them apart: run-level KPIs come from
-`/api/evaluation/overview`, board outcome (TSR, funnel, rework, VCR) from
-`/api/evaluation/board-overview`, and Harbor records from
-`/api/evaluation/benchmarks`. The filter bar sets `range`, `origin`,
-`harness` and `model`; `harness` / `model` options are derived from the
-response itself, so they only ever list values that actually occur.
+`/observation` (`views/ObservationPage.tsx`) answers two questions per
+conversation: *what did it do* (tools called, how often, how long, how many
+failed, what the context layer did) and *what did it cost* (tokens, cache
+hits). `lib/useObservation.ts` owns both fetches: the session list from
+`/api/observation/sessions` and, on demand, one session's detail from
+`/api/observation/sessions/{id}`.
 
-Eight tabs: overview (funnel, acceptance and clean-run trends, rework
-reasons, top offenders, data quality), validity (artifact evidence:
-judged / claimed / unmeasured tasks, VCR, hallucinated completions, slices),
-process (tool error kinds, iterations histogram, errors by stage), efficiency
-(token mix, latency split, tokens by day, duration histogram, TTFT and queue
-wait), reliability (error / cancel / retry / summary-invalid plus compaction
-counts), tasks (table with sorting, paging, filtering), benchmarks (Harbor
-records and the latest accuracy per harness), diagnosis (the history of
-diagnosis conversations linked through `Session.target`).
+The filter bar sets `range`, `origin`, `harness`, `model` and a free-text
+search; `harness` / `model` options are derived from the response itself, so
+they only ever list values that actually occur. The table sorts by last
+activity, runs, tool calls, failure rate, tokens or invalid summaries, and
+pages 50 rows at a time.
+
+Selecting a row opens `SessionDetail.tsx` on the right: session totals
+(tokens, cache hit, TTFT, trace size), a stacked bar of where the wall time
+went (LLM / tools / compaction / overhead), the run timeline, the tool table
+and the compaction/summary event table. The timeline (`RunTimeline.tsx`) is
+one row per run with one bar per LLM request, tool call and compaction,
+positioned from the trace's own timestamps — no chart dependency, plain CSS.
+Below 860px the panel becomes a fixed sheet that slides in from the right
+over a backdrop (Escape or a backdrop click closes it), and the session
+table scrolls sideways instead of crushing nine columns.
 
 Every rate renders `—` when its denominator is empty: the page never shows
-`0%` for "nothing to judge". The task table drills into
-`TaskDetailDrawer.tsx`, which shows the lifecycle from
-`board_events.jsonl`, each run's metrics and evidence state, and the run's
-trace digest on demand (`/api/evaluation/runs/{id}`); "open conversation"
-goes through `/api/board/tasks/{id}/session`, so it reuses or creates the
-task's session exactly like the board does. Charts (`TrendChart`,
-`BarList`, `StackedBars`, `EvaluationFunnel`, `Histogram`) are hand-rolled
-SVG/CSS — the page adds no chart dependency — and `app/styles/evaluation.css`
-carries their styles, collapsing to one column below 860px.
+`0%` for "nothing to judge". A cache hit rate of `0%` with prompt tokens
+present means the provider reported no cache, and the cell says so on hover.
 
 A session opened while its turn is still running starts with `busy` taken
 from `GET /api/sessions/{id}`, so a reload during a run shows Stop instead

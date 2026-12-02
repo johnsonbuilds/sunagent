@@ -219,8 +219,6 @@ class BranchStoreTests(unittest.TestCase):
             self.assertEqual(child.model, "main")
             self.assertEqual(child.harness, "general-v1")
             self.assertEqual(child.origin, "webui")
-            self.assertIsNone(child.target)
-            self.assertIsNone(child.report_segment_id)
             self.assertEqual(child.segments, parent.segments)
             self.assertEqual(child.messages[:2], parent.messages[:2])
             # The cut message keeps its text and loses the reasoning echo.
