@@ -1,6 +1,6 @@
 # 压缩视图去掉 preserved user 消息：实施方案
 
-> 状态：**方案待实施**（本文档只描述改动，未落地代码）。
+> 状态：**已实施**（2026-12-02）。实施记录见 §9。
 > 前置调查结论见 §1；所有数字都来自本仓库实测，复现命令见 §7。
 >
 > 一句话：把视图从 `leading + [summary] + preserved + tail` 改成
@@ -528,3 +528,49 @@ user 消息）。
 | `tests/agent/test_context_gates.py` | 205-307 等 | 见 §4 |
 | `tests/harness/test_lineage.py` | 204 | 删键 |
 | `docs/context-window-budget-plan.md` | 46、179、249-258、289、350、376、479 | 全部 `preserved` / `preserve_pool` 字样标注已移除 |
+
+---
+
+## 9. 实施记录（2026-12-02）
+
+按 Step 1–4 全部落地。验证：`uv run python -m pytest -q` → **1019 passed /
+62 subtests**；9 个 active harness 全部加载成功（archived 的 22 个失败是既有的
+`finish_violation_limit` / `verification.mode` 遗留 schema 问题，与本改动无关）。
+
+与方案的两处偏差，均为实测后修正：
+
+1. **跨 turn 的摘要调用次数：实测更少，不是更多**（方案未写）。压缩与否仍由预算门
+   决定（`view_size <= budget` 直接返回原文），下面只在「已超预算」的前提下讨论。
+   用 `TurnHistory.refresh_view` 在每次请求前刷新、4 个 turn 的模拟（`context_budget=1`）：
+
+   | 每 turn 轮数 | 改前调用 | 改后调用 |
+   |---|---|---|
+   | 1 | 4 | 4 |
+   | 3 | 12 | 8 |
+   | 6 | 24 | 8 |
+   | 10 | 40 | 8 |
+
+   原因：turn 内 `tail_start` 固定在该 turn 的 user 消息，`segment` 为空 → 快照冻结。
+   实测一个 turn 最多 2 次调用（先折到旧 `base`，再折到当前 user 消息），之后 0 次；
+   改前是「每轮一次」。
+
+   唯一「改前不调、改后调」的时刻是**新 turn 的首个请求**（用户刚发消息、还没跑工具）：
+   改前 `segment` 为空不调，改后要把上一个 turn 从 tail 折进快照。这不是额外工作，而是
+   同一份折叠**提前**发生。实测新 turn 在 0/1/2/3 轮时各刷新一次：
+   改前 `[0,1,1,1,1]`（4 次），改后 `[1,1,1,0,0]`（3 次），且两种情况下上一个 turn 的
+   最后一轮都被喂给了摘要器。改后必须提前：上一个 turn 此时既不在 `leading` 也不在
+   `tail`，不折进快照就会从视图消失。
+   `test_second_turn_is_incremental_and_covers_old_tail` 就是按这个情形更新的。
+2. **`test_segment_users_fed_to_summarizer` 的断言反转**：最新 user 消息现在在
+   tail 里，不再进摘要器输入；断言改为「次新 user 进摘要器、最新 user 在视图里」。
+   `test_user_only_segment_still_summarizes` 改用两条连续 user 消息构造
+   user-only segment（原构造在新 tail 语义下 segment 为空）。
+
+实测视图（`.scripts/demo_view.py`，多轮）：`system, user(task), user(summary),
+user(当前 turn 指令), assistant, tool, ...` —— 连续 user 3 条，其中真实 user 1 条。
+连续两次压缩后当前指令仍在视图里且从未进摘要器输入（`.scripts/check_tail_fix.py`、
+`.scripts/check_freeze.py` 均符合预期）。
+
+> `.scripts/check_current_instruction.py` 仍 import 已删除的
+> `turn_fold._is_task_user`；它是 gitignored 的临时脚本，未同步（等价检查已用
+> 内联脚本跑过）。

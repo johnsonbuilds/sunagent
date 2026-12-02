@@ -105,7 +105,6 @@ control:
 context:
   strategy: llm_summary
   budget_unit: tokens
-  user_preserve_budget: 8000
   summary_max_tokens: 4096
 recovery:
   tool_error: feed_error_and_continue

@@ -85,7 +85,6 @@ async def _llm_summary_strategy(
     return await summarize_history(
         request.messages, budget=budget.limit,
         tail_rounds=request.context.summary_tail_rounds,
-        user_preserve_budget=request.context.user_preserve_budget,
         summary_max_tokens=request.context.summary_max_tokens,
         summary_reasoning_effort=request.context.summary_reasoning_effort,
         boundary=request.boundary,

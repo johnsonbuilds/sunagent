@@ -56,7 +56,6 @@ context:
   window_rounds: 12
   keep_recent_rounds: 2
   summary_tail_rounds: 2
-  user_preserve_budget: 8000
   summary_max_tokens: 4096
   summary_reasoning_effort: none
   retrieval_exempt_tools: []

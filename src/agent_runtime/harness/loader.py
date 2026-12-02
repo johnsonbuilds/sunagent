@@ -32,7 +32,6 @@ from .schema import (
     DEFAULT_SUMMARY_MAX_TOKENS,
     DEFAULT_SUMMARY_REASONING_EFFORT,
     DEFAULT_SUMMARY_TAIL_ROUNDS,
-    DEFAULT_USER_PRESERVE_BUDGET,
     DEFAULT_WINDOW_ROUNDS,
     HarnessError,
     HarnessSpec,
@@ -208,6 +207,22 @@ def _deprecated_context_budget(section: Mapping[str, Any]) -> int | None:
     return budget
 
 
+def _retired_user_preserve_budget(section: Mapping[str, Any]) -> None:
+    """The retired ``user_preserve_budget`` gene: accepted, validated, ignored.
+
+    Shipped manifests still carry it, so dropping it from the key whitelist
+    would fail them at load.  Validate exactly as before so a malformed value
+    still fails loudly instead of silently passing.
+    """
+    raw = section.get("user_preserve_budget")
+    if raw is None:
+        return
+    _positive_int(raw, "context.user_preserve_budget", 1)
+    logger.warning(
+        "context.user_preserve_budget is retired and ignored: user messages "
+        "are no longer kept verbatim beside the summary")
+
+
 def _context_genome(data: Mapping[str, Any]) -> ContextGenome:
     # ``memory`` is the legacy gene name: old manifests still carry it, new ones
     # use ``context``.  Both present is ambiguous -> reject.
@@ -226,6 +241,7 @@ def _context_genome(data: Mapping[str, Any]) -> ContextGenome:
                           "summary_reasoning_effort",
                           "retrieval_exempt_tools"},
                 "context")
+    _retired_user_preserve_budget(section)
     strategy = _required_text(section, "strategy", "context", "full_history")
     if strategy not in CONTEXT_STRATEGIES:
         raise HarnessError(
@@ -251,9 +267,6 @@ def _context_genome(data: Mapping[str, Any]) -> ContextGenome:
         summary_tail_rounds=_positive_int(section.get("summary_tail_rounds"),
                                           "context.summary_tail_rounds",
                                           DEFAULT_SUMMARY_TAIL_ROUNDS),
-        user_preserve_budget=_positive_int(
-            section.get("user_preserve_budget"),
-            "context.user_preserve_budget", DEFAULT_USER_PRESERVE_BUDGET),
         summary_max_tokens=_positive_int(
             section.get("summary_max_tokens"),
             "context.summary_max_tokens", DEFAULT_SUMMARY_MAX_TOKENS),

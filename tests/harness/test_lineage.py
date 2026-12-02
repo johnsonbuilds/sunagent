@@ -201,7 +201,6 @@ class ManifestTextTests(unittest.TestCase):
             "window_rounds": 7,
             "keep_recent_rounds": 3,
             "summary_tail_rounds": 4,
-            "user_preserve_budget": 1200,
             "summary_max_tokens": 512,
             "summary_reasoning_effort": "none",
             "retrieval_exempt_tools": ["grep_search", "read_file"],

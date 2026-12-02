@@ -137,7 +137,6 @@ CONTEXT_COMPACT_RATIO = 0.7
 DEFAULT_WINDOW_ROUNDS = 12               # context: compaction comfort window
 DEFAULT_KEEP_RECENT_ROUNDS = 2           # context: rounds never compacted under budget pressure
 DEFAULT_SUMMARY_TAIL_ROUNDS = 2          # context: llm_summary verbatim tail
-DEFAULT_USER_PRESERVE_BUDGET = 8_000     # context: chars of mid-conversation user messages kept verbatim (newest first); always chars by design — the preserve pool is a coarse guard, and the anchor ratio would only add conversion noise
 DEFAULT_SUMMARY_MAX_TOKENS = 4_096       # context: summarizer output hard cap, not a target
 # Accepted values for ``context.summary_reasoning_effort``.  Provider support is
 # not uniform: ``none`` disables thinking where the endpoint allows it, while
@@ -208,7 +207,6 @@ class ContextGenome:
     window_rounds: int = DEFAULT_WINDOW_ROUNDS
     keep_recent_rounds: int = DEFAULT_KEEP_RECENT_ROUNDS
     summary_tail_rounds: int = DEFAULT_SUMMARY_TAIL_ROUNDS
-    user_preserve_budget: int = DEFAULT_USER_PRESERVE_BUDGET  # chars, either budget unit
     summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS
     # Per-call reasoning effort for the summarizer.  None omits the parameter
     # and keeps the provider default.

@@ -43,7 +43,7 @@
 | 预算估值 | `src/agent_runtime/agent/context/budget.py` `ViewBudget.for_context` | 直接读 `context.context_budget` |
 | 摘要实现 | `src/agent_runtime/agent/context/summary.py:250` `summarize_history` | 增量：`boundary` + `previous_summary` |
 | 摘要 prompt 拼装 | `summary.py:174` `_generate_summary`，`:196-205` | `[system, previous_summary, history, instruction]` |
-| 增量切分 | `summary.py:312-340` | `segment` / `preserve_pool` / `novel` 零调用快路径 |
+| 增量切分 | `summary.py:312-340` | `segment` / `novel` 零调用快路径（`preserve_pool` 已移除，见 `context-preserved-removal-plan.md`） |
 | 覆盖边界 | `summary.py:128` `coverage_boundary` | 只服务增量 |
 | 集成附录 | `summary.py:84` `SUMMARIZER_INTEGRATION_ADDENDUM` | 只服务增量 |
 | 跨轮状态 | `src/agent_runtime/agent/turn_history.py:87-91`、`:196-206` | `Conversation.summary` / `summary_boundary` 播种与推进 |
@@ -176,7 +176,7 @@ limit  = context_budget if context_budget is not None      # 弃用的显式覆�
 #### 2.4.1 全量摘要在第 2 次压缩就放不下
 
 设阈值 `L = 610_400`，窗口 `W = 1_000_000`，`max_output = 128_000`。
-压缩后视图缩到 `S ≈ 20_000`（`leading + summary + preserved + tail`）。
+压缩后视图缩到 `S ≈ 20_000`（`leading + summary + tail`）。
 视图要重新长到 `L` 才能触发下一次压缩，所以每次压缩之间新增 `L - S` 个 token。
 
 | 压缩次数 | 全量 history 大小 | 加 `max_output` 后 | 是否超窗 |
@@ -255,9 +255,13 @@ provider 直接 400。而 `summarize_history` 的异常处理是
    > **另一处实施修正（review 后）**：删 `novel` 时不能连带删掉**空 segment 保护**。
    > `len(starts) <= tail_rounds` 或 `boundary >= tail_start` 时 `segment == []`，
    > 把空列表发给摘要器等于让它凭空编造状态。保留 `if not segment:`：有
-   > `previous_summary` 就组装 `leading + [summary_msg] + preserved + tail` 返回，
+   > `previous_summary` 就组装 `leading + [summary_msg] + tail` 返回，
    > 没有就 `return messages`。这与「删 `novel`」不冲突：`novel` 空但 segment 非空
    > 时仍然会调摘要器。
+   >
+   > **后续变更（已实施）**：`preserve_pool` 与 `preserved` 已整体移除，
+   > 视图改为 `leading + [summary] + tail`，tail 起点回退到当前 turn 的 user 消息。
+   > 详见 `docs/context-preserved-removal-plan.md`。
 
 **只确认、不改代码**：`SUMMARIZER_SYSTEM` 已经是常量（`summary.py:44` 附近）。
 只要 `previous_summary` 参与输入，它就必须排在 history 之前（否则 summarizer
@@ -286,7 +290,7 @@ provider 直接 400。而 `summarize_history` 的异常处理是
 | `boundary` / `previous_summary` / `coverage_boundary` | **摘要输入有界性的实现**（§2.4.3），删了第 2 次压缩就超窗 |
 | `Conversation.summary` / `summary_boundary` 跨轮持久化 | 同上；`6513b7a` 的注释说明 persisted boundary 必须是 `tail_start` 而非 `len(messages)`，否则 tail 滑出窗口时静默丢消息 |
 | `leading`（system + round 0）不动 | 锚定任务，且让请求前缀跨压缩稳定 |
-| `preserved`（user 消息 verbatim） | 用户消息是意图的权威记录，不能被改写；与摘要方式正交 |
+| `preserved`（user 消息 verbatim） | **已移除**（`docs/context-preserved-removal-plan.md`）：连续 user 消息且顺序错位；职责由「tail 从当前 turn 的 user 消息开始」接管 |
 | `tail`（最近 `summary_tail_rounds` 轮 verbatim） | tool_call/tool_result 不能切一半 |
 | `_validate_summary` 四段校验 + 重试 1 次 | 实测模型不听话：`6f72e05` 记录 3/6 次返回不可用 snapshot |
 | 失败 → `compact_observations` 兜底 | 摘要失败不能中断 turn |
@@ -347,7 +351,7 @@ cap_chars = min(DEFAULT_SUMMARIZER_INPUT_CAP_CHARS, budget_chars)
 - 若全量原文**未超阈值** → view 就是全量原文，**摘要不参与**（旧摘要只是躺在
   `conversation.summary` 里，不发出去）。
 - 若全量原文**超阈值** → 首次 `refresh_view` 用 `boundary` + `previous_summary`
-  重新摘要，view 变成 `leading + [summary] + preserved + tail`。
+  重新摘要，view 变成 `leading + [summary] + tail`。
 
 **这解释了为什么 `boundary` 必须持久化**（`6513b7a`）：新 turn 重建 view 时，
 摘要要能接上上次的覆盖点，否则每 turn 都从 0 重摘全量——那正是 §2.4.1 的超窗路径。
@@ -373,7 +377,7 @@ if definition.budget_gated and gate_budget.size(working) <= gate_budget.limit:
 `0.7 × context_budget`），但**代码里不存在**，是没落地的提案。
 
 **但 sunagent 有隐式回滞**：压缩后视图 ≈
-`leading + summary(≤4k) + preserved(≤8k chars) + tail(2 轮)`，远小于 `limit`；
+`leading + summary(≤4k) + tail(2 轮)`，远小于 `limit`；
 之后每轮 `append` 只加一条消息，要重新长到 `limit` 需要很多轮。所以「压完马上
 又超」只在**压缩结果本身仍 ≥ limit** 时发生，不是常态。
 
@@ -476,8 +480,8 @@ prompt + 大首轮），余量小；610k 时同样的 `leading` 只占几个百�
    删掉 `:194-195` 的「有 previous_summary 时拼 addendum」分支。
    效果：instruction 恒为常量，少一个分支。
 2. `summary.py:340-350`：删 `novel` 过滤与零调用快路径。
-   效果：逻辑线性化，少一个分支。**`preserve_pool` 仍扫全历史**（见 §2.4.5 的
-   实施修正：快照不是逐字记录，只扫 segment 会丢 user 消息）。
+   效果：逻辑线性化，少一个分支。**`preserve_pool` 已整体移除**（见
+   `docs/context-preserved-removal-plan.md`）。
 
 **3b 两处配套改动**（不属于简化，随 §2.6 与 §4 观测点一起落地）：
 

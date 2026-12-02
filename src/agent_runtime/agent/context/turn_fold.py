@@ -21,16 +21,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from agent_runtime.agent.runtime_message import is_runtime_user_message
-
-
-def _is_task_user(message: dict[str, Any]) -> bool:
-    """Whether ``message`` opens a new run turn."""
-    if message.get("role") != "user":
-        return False
-    if is_runtime_user_message(message):
-        return False
-    return bool(str(message.get("content") or "").strip())
+from agent_runtime.agent.runtime_message import is_task_user
 
 
 def _last_final_content(segment: list[dict[str, Any]]) -> str | None:
@@ -46,7 +37,7 @@ def _last_final_content(segment: list[dict[str, Any]]) -> str | None:
 
 def turn_fold_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Fold completed turns to user + final, keep the current turn whole."""
-    task_starts = [i for i, m in enumerate(messages) if _is_task_user(m)]
+    task_starts = [i for i, m in enumerate(messages) if is_task_user(m)]
     if len(task_starts) < 2:
         return messages
     view: list[dict[str, Any]] = []

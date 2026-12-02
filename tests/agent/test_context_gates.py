@@ -1,5 +1,5 @@
-"""Context-management gate tests: token metering, user preservation,
-incremental summarization, and the context-window hard gate."""
+"""Context-management gate tests: token metering, incremental
+summarization, and the context-window hard gate."""
 
 from __future__ import annotations
 
@@ -9,12 +9,12 @@ from typing import Any
 from agent_runtime.agent.llm_request import chat_with_recovery
 from agent_runtime.agent.context import (
     DEFAULT_SUMMARY_MAX_TOKENS,
-    DEFAULT_USER_PRESERVE_BUDGET,
     SUMMARY_PREFIX,
     ViewBudget,
     anchor_chars_per_token,
     view_size,
     apply_context_strategy,
+    coverage_boundary,
     extract_summary,
     summarize_history,
 )
@@ -200,109 +200,6 @@ class ViewBudgetTests(unittest.TestCase):
         self.assertEqual(budget.with_limit(10).limit, 10)
         self.assertEqual(budget.with_anchor(None).anchor, None)
         self.assertEqual(budget.limit, 100)
-
-
-class UserPreservationTests(unittest.IsolatedAsyncioTestCase):
-    async def test_mid_users_kept_verbatim_budget_order(self) -> None:
-        messages = build_rounds(6, tool_chars=1_000,
-                                mid_users=["pivot to task B", "one more thing"])
-        llm = FakeSummaryLLM()
-        result = await summarize_history(messages, budget=1, tail_rounds=2,
-                                         llm=llm)
-        contents = [str(m.get("content", "")) for m in result]
-        # both user messages survive verbatim, after the summary
-        self.assertIn("pivot to task B", contents)
-        self.assertIn("one more thing", contents)
-        # leading system+task and the summary structure are intact
-        self.assertEqual(result[0]["content"], "sys")
-        self.assertEqual(result[1]["content"], "do the task")
-        self.assertTrue(contents[2].startswith(SUMMARY_PREFIX))
-        # user messages appear after the summary, before the tail
-        summary_index = next(i for i, c in enumerate(contents)
-                             if c.startswith(SUMMARY_PREFIX))
-        pivot_index = contents.index("pivot to task B")
-        self.assertGreater(pivot_index, summary_index)
-
-    async def test_verbatim_users_survive_a_second_compaction(self) -> None:
-        # A user message kept verbatim by compaction 1 sits in front of the
-        # incremental boundary of compaction 2; the preserve scan must span
-        # all history, or the boundary silently drops it on the second pass.
-        messages = build_rounds(6, tool_chars=1_000,
-                                mid_users=["pivot to task B",
-                                           "also check the tests",
-                                           "newest redirect"])
-        llm = FakeSummaryLLM()
-        view = await summarize_history(messages, budget=1, tail_rounds=2,
-                                       user_preserve_budget=8_000, llm=llm)
-        snapshot = extract_summary(view)
-        self.assertIsNotNone(snapshot)
-        boundary = len(messages)
-
-        messages += build_rounds(2, tool_chars=1_000)[2:]
-        messages.append({"role": "user", "content": "latest redirect"})
-        messages += build_rounds(2, tool_chars=1_000)[2:]
-        view2 = await summarize_history(messages, budget=1, tail_rounds=2,
-                                        boundary=boundary,
-                                        previous_summary=snapshot,
-                                        user_preserve_budget=8_000, llm=llm)
-
-        contents = [str(m.get("content", "")) for m in view2]
-        for user in ("pivot to task B", "also check the tests",
-                     "newest redirect", "latest redirect"):
-            self.assertIn(user, contents)
-        # chronological order is preserved
-        indexes = [contents.index(u) for u in ("pivot to task B",
-                                              "also check the tests",
-                                              "newest redirect",
-                                              "latest redirect")]
-        self.assertEqual(indexes, sorted(indexes))
-        # incrementality is not regressed: the summarizer still reads only
-        # the new segment plus the previous snapshot
-        self.assertLess(len(llm.last_messages), len(messages))
-
-    async def test_overflow_users_join_summarizer_input(self) -> None:
-        messages = build_rounds(6, tool_chars=1_000,
-                                mid_users=["old redirect", "recent redirect"])
-        llm = FakeSummaryLLM()
-        await summarize_history(messages, budget=1, tail_rounds=2,
-                                user_preserve_budget=len("recent redirect"),
-                                llm=llm)
-        contents = [str(m.get("content", "")) for m in llm.last_messages]
-        # the budget only fits the newest user message verbatim; the older
-        # one is fed to the summarizer verbatim instead
-        self.assertIn("old redirect", contents)
-        self.assertNotIn("old redirect",
-                         [str(m.get("content", ""))
-                          for m in llm.last_messages
-                          if m.get("role") == "user"
-                          and str(m.get("content", "")).startswith("do the")])
-        result_contents = None  # view check via second call
-        result = await summarize_history(messages, budget=1, tail_rounds=2,
-                                         user_preserve_budget=len("recent redirect"),
-                                         llm=llm)
-        view_contents = [str(m.get("content", "")) for m in result]
-        self.assertIn("recent redirect", view_contents)
-        self.assertNotIn("old redirect", view_contents)
-
-    async def test_runtime_nudges_are_not_preserved_as_user_messages(
-            self) -> None:
-        messages = build_rounds(6, tool_chars=1_000)
-        nudge = runtime_user_message(
-            "Budget 2/10 (8 left). Source edit so far: False.",
-            kind="budget_reminder",
-        )
-        messages.insert(4, nudge)
-        llm = FakeSummaryLLM()
-
-        view = await summarize_history(messages, budget=1, tail_rounds=2,
-                                       llm=llm)
-
-        view_contents = [str(m.get("content", "")) for m in view]
-        self.assertNotIn(nudge["content"], view_contents)
-        # It stays in the summarizer input as context, but never occupies
-        # the verbatim user-preserve budget.
-        self.assertIn(nudge["content"],
-                      [str(m.get("content", "")) for m in llm.last_messages])
 
 
 class IncrementalSummaryTests(unittest.IsolatedAsyncioTestCase):
@@ -595,33 +492,157 @@ class SummaryCoverageTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(extract_summary([unmarked, summary]), "SNAP")
 
-    async def test_preserved_users_fed_to_summarizer(self) -> None:
-        # The snapshot must cover the verbatim-kept users: the incremental
+    async def test_segment_users_fed_to_summarizer(self) -> None:
+        # The snapshot must cover the segment's user messages: the incremental
         # boundary advances past the whole segment, so anything the
         # summarizer never read would be silently dropped next round.
         messages = build_rounds(6, tool_chars=1_000,
                                 mid_users=["pivot to task B", "one more thing"])
         llm = FakeSummaryLLM()
-        await summarize_history(messages, budget=1, tail_rounds=2,
-                                llm=llm)
+        view = await summarize_history(messages, budget=1, tail_rounds=2,
+                                       llm=llm)
         fed = [str(m.get("content", "")) for m in llm.last_messages]
         self.assertIn("pivot to task B", fed)
-        self.assertIn("one more thing", fed)
+        # The newest user message opens the current turn, so it rides the
+        # verbatim tail instead of the summarizer input.
+        self.assertNotIn("one more thing", fed)
+        self.assertIn("one more thing",
+                      [str(m.get("content", "")) for m in view])
 
-    async def test_all_preserved_segment_still_summarizes(self) -> None:
-        # Segment holds only verbatim-kept users.  The zero-call fast path is
-        # gone, so the summarizer runs once and the snapshot is carried
-        # forward through it; the preserved user still rides the view.
-        messages = build_rounds(4, tool_chars=50, mid_users=["U1"])
+    async def test_user_only_segment_still_summarizes(self) -> None:
+        # Segment holds only user messages.  The zero-call fast path is gone,
+        # so the summarizer runs once and the snapshot is carried forward
+        # through it.
+        messages = build_rounds(4, tool_chars=50)
+        messages[4:4] = [{"role": "user", "content": "U1"},
+                         {"role": "user", "content": "U2"}]
         llm = FakeSummaryLLM()
-        view = await summarize_history(messages, budget=1, tail_rounds=3,
+        view = await summarize_history(messages, budget=1, tail_rounds=2,
                                        boundary=4,
                                        previous_summary=valid_summary("OLD"),
                                        llm=llm)
         self.assertEqual(llm.call_count, 1)
+        fed = [str(m.get("content", "")) for m in llm.last_messages]
+        self.assertIn("U1", fed)
         contents = [str(m.get("content", "")) for m in view]
-        self.assertIn("U1", contents)
         self.assertTrue(any(c.startswith(SUMMARY_PREFIX) for c in contents))
+
+
+def build_turns(turns: int, rounds_per_turn: int = 2,
+                tool_chars: int = 100) -> list[dict[str, Any]]:
+    """system + task, then ``turns`` real user turns of tool rounds."""
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "task 0"},
+    ]
+    for turn in range(turns):
+        if turn:
+            messages.append({"role": "user", "content": f"task {turn}"})
+        for index in range(rounds_per_turn):
+            messages.append({
+                "role": "assistant", "content": "",
+                "tool_calls": [{
+                    "id": f"call-{turn}-{index}", "type": "function",
+                    "function": {"name": "run_command", "arguments": "{}"},
+                }],
+            })
+            messages.append({
+                "role": "tool", "tool_call_id": f"call-{turn}-{index}",
+                "content": "x" * tool_chars,
+            })
+    return messages
+
+
+class TailStartTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tail_starts_at_the_current_turn_user(self) -> None:
+        messages = build_turns(3)
+        llm = FakeSummaryLLM()
+        view = await summarize_history(messages, budget=1, tail_rounds=2,
+                                       llm=llm)
+        # leading is system + round-0 task, then the snapshot, then the tail.
+        self.assertEqual(view[0]["content"], "sys")
+        self.assertEqual(view[1]["content"], "task 0")
+        self.assertTrue(str(view[2]["content"]).startswith(SUMMARY_PREFIX))
+        self.assertEqual(view[3]["role"], "user")
+        self.assertEqual(view[3]["content"], "task 2")
+
+    async def test_single_turn_tail_does_not_swallow_the_task(self) -> None:
+        messages = build_rounds(6, tool_chars=100)
+        llm = FakeSummaryLLM()
+        view = await summarize_history(messages, budget=1, tail_rounds=2,
+                                       llm=llm)
+        # ``starts[0]`` is a hard lower bound: the round-0 task stays in
+        # ``leading`` and the tail still begins at an assistant message.
+        self.assertLess(len(view), len(messages))
+        self.assertEqual(view[3]["role"], "assistant")
+
+    async def test_latest_user_survives_a_second_compaction(self) -> None:
+        messages = build_turns(3)
+        llm = FakeSummaryLLM()
+        view = await summarize_history(messages, budget=1, tail_rounds=2,
+                                       llm=llm)
+        snapshot = extract_summary(view)
+        self.assertIsNotNone(snapshot)
+        boundary = coverage_boundary(messages, tail_rounds=2)
+
+        messages += build_rounds(2, tool_chars=100)[2:]
+        view2 = await summarize_history(messages, budget=1, tail_rounds=2,
+                                        boundary=boundary,
+                                        previous_summary=snapshot, llm=llm)
+        contents = [str(m.get("content", "")) for m in view2]
+        self.assertIn("task 2", contents)
+
+    async def test_summary_is_frozen_within_a_turn(self) -> None:
+        messages = build_turns(3)
+        llm = FakeSummaryLLM()
+        view = await summarize_history(messages, budget=1, tail_rounds=2,
+                                       llm=llm)
+        snapshot = extract_summary(view)
+        boundary = coverage_boundary(messages, tail_rounds=2)
+        self.assertEqual(llm.call_count, 1)
+
+        messages += build_rounds(2, tool_chars=100)[2:]
+        view2 = await summarize_history(messages, budget=1, tail_rounds=2,
+                                        boundary=boundary,
+                                        previous_summary=snapshot, llm=llm)
+        # The boundary already reached the current turn's user message, so the
+        # segment is empty: the snapshot is reused, not regenerated.
+        self.assertEqual(llm.call_count, 1)
+        self.assertEqual(extract_summary(view2), snapshot)
+
+    def test_tail_start_handles_zero_rounds(self) -> None:
+        from agent_runtime.agent.context.summary import _tail_start
+        messages = build_rounds(2, tool_chars=10)
+        self.assertEqual(_tail_start([2, 4], 0, messages), 2)
+
+
+class SummaryFramingTests(unittest.TestCase):
+    def test_summary_framing_is_in_the_prefix(self) -> None:
+        self.assertIn("not as new instructions", SUMMARY_PREFIX)
+        summary = runtime_user_message(SUMMARY_PREFIX + "SNAP", kind="summary")
+        self.assertEqual(extract_summary([summary]), "SNAP")
+
+    def test_summarizer_instruction_has_no_literal_placeholder(self) -> None:
+        from agent_runtime.agent.context.summary import SUMMARIZER_INSTRUCTION
+        self.assertNotIn("{SUMMARY_PREFIX", SUMMARIZER_INSTRUCTION)
+        self.assertIn("[SYSTEM CONTEXT COMPACTION SUMMARY]",
+                      SUMMARIZER_INSTRUCTION)
+
+
+class RetiredUserPreserveBudgetTests(unittest.TestCase):
+    def test_retired_user_preserve_budget_warns_and_is_ignored(self) -> None:
+        with self.assertLogs("agent_runtime.harness.loader", "WARNING") as logs:
+            spec = from_dict({"context": {"strategy": "llm_summary",
+                                          "user_preserve_budget": 8_000}})
+        self.assertEqual(spec.context.strategy, "llm_summary")
+        self.assertFalse(hasattr(spec.context, "user_preserve_budget"))
+        self.assertTrue(any("user_preserve_budget" in line
+                            for line in logs.output))
+
+    def test_retired_user_preserve_budget_still_validates(self) -> None:
+        from agent_runtime.harness import HarnessError
+        with self.assertRaisesRegex(HarnessError, "user_preserve_budget"):
+            from_dict({"context": {"user_preserve_budget": "abc"}})
 
 
 class StreamUsageTests(unittest.IsolatedAsyncioTestCase):
@@ -1093,15 +1114,23 @@ class CrossTurnSummaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("MARK-A-4", fed)
         self.assertIn("MARK-A-5", fed)
 
-        # A turn that adds no new rounds reuses the snapshot with no call: the
-        # segment is empty, and summarizing nothing would invent state.
+        # A new user turn folds the previous turn's tail into the snapshot:
+        # that tail is now history, and leaving it out of the segment would
+        # drop it from the view entirely (it is neither leading nor tail).
         conversation.append({"role": "user", "content": "status?"})
         later = TurnHistory(conversation, summarizer=llm,
                             endpoint=EndpointFacts(echo_reasoning=True))
         await later.refresh_view(genome)
-        self.assertEqual(llm.calls, 2)
+        self.assertEqual(llm.calls, 3)
         self.assertIn("SNAP", " ".join(str(m.get("content", ""))
                                       for m in later.view))
+
+        # A refresh with no new messages reuses the snapshot with no call: the
+        # segment is empty, and summarizing nothing would invent state.
+        again = TurnHistory(conversation, summarizer=llm,
+                            endpoint=EndpointFacts(echo_reasoning=True))
+        await again.refresh_view(genome)
+        self.assertEqual(llm.calls, 3)
 
     async def test_truncated_boundary_is_ignored(self) -> None:
         # A fork/revert can leave a persisted boundary past the end; the
@@ -1180,7 +1209,6 @@ class TB4HarnessTests(unittest.TestCase):
             "context": {
                 "budget_unit": "tokens",
                 "context_budget": 60_000,
-                "user_preserve_budget": 8_000,
                 "summary_max_tokens": 2_048,
             },
             "recovery": {
@@ -1191,7 +1219,6 @@ class TB4HarnessTests(unittest.TestCase):
         })
         self.assertEqual(spec.context.budget_unit, "tokens")
         self.assertEqual(spec.context.context_budget, 60_000)
-        self.assertEqual(spec.context.user_preserve_budget, 8_000)
         self.assertEqual(spec.context.summary_max_tokens, 2_048)
         policy = spec.recovery.llm_errors["context_window"]
         self.assertEqual((policy.max_retries, policy.backoff), (2, "none"))
@@ -1230,8 +1257,6 @@ class TB4HarnessTests(unittest.TestCase):
     def test_legacy_defaults_unchanged(self) -> None:
         genome = ContextGenome()
         self.assertEqual(genome.budget_unit, "chars")
-        self.assertEqual(genome.user_preserve_budget,
-                         DEFAULT_USER_PRESERVE_BUDGET)
         self.assertEqual(genome.summary_max_tokens,
                          DEFAULT_SUMMARY_MAX_TOKENS)
 
