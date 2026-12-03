@@ -984,11 +984,12 @@ def _resolve_snapshot(session: Session, runner: AgentRunner) -> TurnSnapshot:
     except (ModelCatalogError, HarnessError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
-        logger.warning("webui.snapshot.failed session=%s model=%s error=%s",
-                       session.id, session.model, type(exc).__name__)
+        logger.exception("webui.snapshot.failed session=%s model=%s",
+                         session.id, session.model)
+        reason = str(exc) or type(exc).__name__
         raise HTTPException(
             status_code=503,
-            detail="could not create the model client; check model.json",
+            detail=f"could not create the model client: {reason}",
         ) from None
 
 
