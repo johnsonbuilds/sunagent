@@ -483,6 +483,16 @@ class PromptForwardingTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("CUSTOM SCHEMA V9",
                       str(llm.last_messages[-1].get("content", "")))
 
+    async def test_default_prompt_states_the_configured_cap(self) -> None:
+        messages = build_rounds(6, tool_chars=1_000)
+        llm = FakeSummaryLLM()
+        await summarize_history(messages, budget=1, tail_rounds=2,
+                                summary_max_tokens=2_048, llm=llm)
+        instruction = str(llm.last_messages[-1].get("content", ""))
+        self.assertIn("2,048 output tokens", instruction)
+        self.assertNotIn("4,096 output tokens", instruction)
+        self.assertEqual(llm.last_request_kwargs.get("max_tokens"), 2_048)
+
 
 class SummaryCoverageTests(unittest.IsolatedAsyncioTestCase):
     def test_summary_requires_runtime_provenance(self) -> None:
@@ -1269,10 +1279,23 @@ class SummarizerOutputBudgetTests(unittest.TestCase):
 
     def test_instruction_sets_hard_cap_and_forbids_raw_dumps(self) -> None:
         from agent_runtime.agent.context.summary import SUMMARIZER_INSTRUCTION
-        text = " ".join(SUMMARIZER_INSTRUCTION.split())
+        text = " ".join(SUMMARIZER_INSTRUCTION.format(
+            summary_max_tokens=4_096).split())
         self.assertIn("4,096 output tokens", text)
         self.assertIn("raw arrays", text)
         self.assertNotIn("2,000 output tokens", text)
+
+    def test_instruction_states_the_cap_the_request_carries(self) -> None:
+        # The stated budget must follow the gene: telling the summarizer 4,096
+        # while the request caps at 2,048 makes it write toward the larger
+        # number and get truncated.
+        from agent_runtime.agent.context.summary import SUMMARIZER_INSTRUCTION
+        for cap, rendered in ((2_048, "2,048 output tokens"),
+                              (4_096, "4,096 output tokens"),
+                              (8_192, "8,192 output tokens")):
+            text = " ".join(SUMMARIZER_INSTRUCTION.format(
+                summary_max_tokens=cap).split())
+            self.assertIn(rendered, text)
 
     def test_instruction_requires_open_questions_section(self) -> None:
         from agent_runtime.agent.context.summary import (
@@ -1281,7 +1304,8 @@ class SummarizerOutputBudgetTests(unittest.TestCase):
         )
         self.assertIn("## 4. Open Questions", _REQUIRED_SECTIONS)
         self.assertIn("## 4. Open Questions", SUMMARIZER_INSTRUCTION)
-        text = " ".join(SUMMARIZER_INSTRUCTION.split())
+        text = " ".join(SUMMARIZER_INSTRUCTION.format(
+            summary_max_tokens=4_096).split())
         # Verbatim, one bullet per question: no merging, no rewording.
         self.assertIn("Do not merge, reword, or summarise them", text)
 
@@ -1293,6 +1317,22 @@ class SummarizerOutputBudgetTests(unittest.TestCase):
             _validate_summary(without)
         self.assertIn("## 4. Open Questions", str(ctx.exception))
         _validate_summary(valid_summary())
+
+    def test_validate_summary_accepts_a_long_complete_snapshot(self) -> None:
+        # Length is bounded by ``max_tokens`` on the wire.  A summary the
+        # provider returned successfully must not be rejected for size: that
+        # would trade a usable snapshot for the deterministic fallback.
+        from agent_runtime.agent.context.summary import _validate_summary
+
+        long = valid_summary() + "\n" + ("- detail line\n" * 5_000)
+        self.assertGreater(len(long), 4_096 * 6)
+        _validate_summary(long, finish_reason="stop")
+
+    def test_validate_summary_rejects_a_truncated_snapshot(self) -> None:
+        from agent_runtime.agent.context.summary import _validate_summary
+
+        with self.assertRaisesRegex(ValueError, "truncated"):
+            _validate_summary(valid_summary(), finish_reason="length")
 
 
 if __name__ == "__main__":

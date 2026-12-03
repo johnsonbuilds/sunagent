@@ -37,6 +37,8 @@ SUMMARIZER_SYSTEM = (
     "You are a professional context-compaction summarizer for an agent."
 )
 
+# Template: ``{summary_max_tokens}`` is filled in per call so the stated budget
+# always matches the ``max_tokens`` the request actually carries.
 SUMMARIZER_INSTRUCTION = """\
 Analyze the conversation history above. Produce a dense, structured summary of the CURRENT \
 execution state that a fresh reasoning step can rely on.
@@ -47,7 +49,7 @@ Rules:
 - For every failed or blocked attempt, record the exact error and root-cause lesson to prevent repeated failures (avoid Sisyphean loops).
 - Be extremely specific with key entities, file paths, parameters, tool invocations, exit codes, and intermediate values.
 - Keep it concise, precise, and information-dense.
-- Keep the whole snapshot within 4,096 output tokens. Use only as much
+- Keep the whole snapshot within {summary_max_tokens:,} output tokens. Use only as much
   space as the state actually needs; do not pad, repeat, or restate the
   history.
 - Do not paste raw arrays, full tool output, or long tables; cite the
@@ -213,7 +215,12 @@ async def _generate_summary(messages: list[dict[str, Any]], *,
     from agent_runtime.agent.tokens import response_usage
 
     history = _strip_leading_system(messages)
-    instruction = prompt or SUMMARIZER_INSTRUCTION
+    # The instruction is a template: the output budget is a gene, so the
+    # summarizer must be told the cap it is actually running under.  Telling
+    # it 4,096 while the request caps at 2,048 makes it write toward the
+    # larger number and get truncated.
+    instruction = (prompt or SUMMARIZER_INSTRUCTION.format(
+        summary_max_tokens=summary_max_tokens))
     prefix: list[dict[str, Any]] = []
     if previous_summary is not None:
         prefix = [{"role": "user",
@@ -252,15 +259,16 @@ _REQUIRED_SECTIONS = [
 
 
 def _validate_summary(summary: str, *,
-                      summary_max_tokens: int = DEFAULT_SUMMARY_MAX_TOKENS,
                       finish_reason: str | None = None) -> None:
     """Raise ``ValueError`` when ``summary`` is not a usable snapshot.
 
-    The cap is ~6 chars per token, generous to CJK text (closer to 2-3): a
-    summary that grows toward the history it replaces defeats compaction.
     ``finish_reason == "length"`` is rejected outright: the summarizer thinks
     at ``low`` effort out of the same ``max_tokens``, so a truncated snapshot
     can still look well-formed while missing its later sections.
+
+    Length is not re-checked here.  ``max_tokens`` already bounds the output,
+    and a summary the provider returned successfully is usable: rejecting it
+    for size would trade a real snapshot for the deterministic fallback.
     """
     if finish_reason == "length":
         raise ValueError(
@@ -271,10 +279,6 @@ def _validate_summary(summary: str, *,
     for section in _REQUIRED_SECTIONS:
         if section not in stripped:
             raise ValueError(f"summary missing required section {section!r}")
-    if len(stripped) > summary_max_tokens * 6:
-        raise ValueError(
-            f"summary exceeds output cap ({len(stripped)} chars > "
-            f"{summary_max_tokens} tokens x 6 chars)")
 
 
 async def summarize_history(messages: list[dict[str, Any]], *,
@@ -446,8 +450,7 @@ async def summarize_history(messages: list[dict[str, Any]], *,
                                         exempt_tools=exempt_tools,
                                         echo_reasoning=count)
         try:
-            _validate_summary(summary, summary_max_tokens=summary_max_tokens,
-                              finish_reason=last_finish_reason)
+            _validate_summary(summary, finish_reason=last_finish_reason)
             break
         except ValueError as exc:
             # Flaky non-compliance: retry once, then fall back.
