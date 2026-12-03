@@ -42,6 +42,24 @@ FRONTEND_DIR="$ROOT_DIR/webui/frontend"
 # 启动时默认使用的 harness：显式 --harness > 环境变量 > 不指定（webui 侧回落 common-v0）
 DEFAULT_HARNESS="${AGENT_RUNTIME_HARNESS:-}"
 
+# httpx（openai 客户端底层）只接受 http/https 代理；ALL_PROXY 里常见的
+# socks:// 会让模型客户端构造失败，导致每次发消息都 503。启动前丢弃这些值。
+sanitize_proxy_env() {
+  local name value scheme
+  for name in all_proxy ALL_PROXY http_proxy HTTP_PROXY https_proxy HTTPS_PROXY; do
+    value="${!name:-}"
+    [[ -n "$value" ]] || continue
+    scheme="${value%%://*}"
+    case "${scheme,,}" in
+      http|https) ;;
+      *)
+        echo "警告: 忽略不支持的代理变量 $name=$value（仅支持 http/https 代理）" >&2
+        unset "$name"
+        ;;
+    esac
+  done
+}
+
 # 是否安装了 uv
 has_uv() {
   command -v uv >/dev/null 2>&1
@@ -136,6 +154,8 @@ cmd_start() {
     echo "错误: 未找到 uv，请先安装 uv (https://github.com/astral-sh/uv)" >&2
     return 1
   fi
+
+  sanitize_proxy_env
 
   # 启动前校验 harness 是否存在，失败直接报错而不是静默回落
   if [[ -n "$harness" ]]; then
