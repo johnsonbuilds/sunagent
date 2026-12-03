@@ -1,6 +1,6 @@
 # 压缩视图去掉 preserved user 消息：实施方案
 
-> 状态：**已实施**（2026-12-02）。实施记录见 §9。
+> 状态：**已实施**（2026-12-02），**实证状态见 §10**。实施记录见 §9。
 > 前置调查结论见 §1；所有数字都来自本仓库实测，复现命令见 §7。
 >
 > 一句话：把视图从 `leading + [summary] + preserved + tail` 改成
@@ -533,9 +533,10 @@ user 消息）。
 
 ## 9. 实施记录（2026-12-02）
 
-按 Step 1–4 全部落地。验证：`uv run python -m pytest -q` → **1019 passed /
-62 subtests**；9 个 active harness 全部加载成功（archived 的 22 个失败是既有的
-`finish_violation_limit` / `verification.mode` 遗留 schema 问题，与本改动无关）。
+按 Step 1–4 全部落地。验证：`uv run python -m pytest -q` → **1023 passed /
+2 skipped / 62 subtests**（2 个 skipped 是 §10.4 的联网用例）；9 个 active harness
+全部加载成功（archived 的 22 个失败是既有的 `finish_violation_limit` /
+`verification.mode` 遗留 schema 问题，与本改动无关）。
 
 与方案的两处偏差，均为实测后修正：
 
@@ -574,3 +575,68 @@ user(当前 turn 指令), assistant, tool, ...` —— 连续 user 3 条，其�
 > `.scripts/check_current_instruction.py` 仍 import 已删除的
 > `turn_fold._is_task_user`；它是 gitignored 的临时脚本，未同步（等价检查已用
 > 内联脚本跑过）。
+
+---
+
+## 10. 实证状态（2026-12-03）
+
+方案里的断言分三类：**实证**（真实模型 + 真实任务跑出来的）、**结构验证**（单测/离线
+脚本钉住结构，但没经过真实模型）、**未验证**。分开列，避免后人把「单测通过」当成
+「效果已验证」。
+
+### 10.1 实证（真实模型 + 真实任务）
+
+两次实验，脚本在 `/tmp/vs/`（不在仓库）：
+
+- **实验 A（多轮问答）**：`context_budget: 20000`、`llm_summary`、
+  `deepseek-v4.1-flash-1017`、6 个 turn（读 4 个大文件 + 跑命令 + 回忆题）。
+- **实验 B（真实编码任务）**：同配置，4 个 turn 写 `workspace/verify/slugify.py`
+  + 测试 + `REPORT.md`，压缩在 turn 4 触发（19,326 → 6,215 prompt tokens）。
+
+| 断言 | 证据 |
+|---|---|
+| 压缩后视图 = `leading + [summary] + tail` | 实验 A 最后一次请求 9 条：`system, user(round-0 task), user(summary), assistant, tool, assistant, user(当前指令), assistant, tool` |
+| 连续 user ≤ 3、真实 user 1 条 | 同上（改前基线 23） |
+| 当前指令在 tail 里、不进摘要器输入 | 同上；实验 B 压缩后 turn 4 仍正确写出三个签名 |
+| 摘要器增量（只读新 segment） | 实验 A 六次压缩 `summarizer_input_count` = 14/7/17/11/8/8 |
+| 摘要成功、无 invalid/error | 实验 A 6/6、实验 B 1/1 |
+| 模型不重做已答指令 | 实验 A turn 6 明确「没有重做任何一步」 |
+| 摘要足以支撑跨压缩完成任务 | 实验 B：独立跑 `python3 -m unittest discover` → **Ran 40 tests, OK**；`inspect.signature` 与摘要声称一致；`REPORT.md` 3512 字节内容真实 |
+| `## 4. Open Questions` 能填 | 实验 A 填上了当时未答的问题；实验 B 为 `(none)`（确实没有未答问题） |
+| 摘要承载任务状态而非用户原话 | 实验 A：模型只回忆起 5 件里的 4 件并合并了一轮——**这是设计目标，不是缺口** |
+
+### 10.2 结构验证（单测/离线，未经真实模型）
+
+| 断言 | 证据 |
+|---|---|
+| `SUMMARY_PREFIX` 含 framing 句、`extract_summary` 正确剥离 | `test_summary_framing_is_in_the_prefix` |
+| `SUMMARIZER_INSTRUCTION` 无字面量占位符、按 cap 渲染 | `test_summarizer_instruction_has_no_literal_placeholder`、`test_instruction_states_the_cap_the_request_carries` |
+| 单轮任务 tail 不吞掉 task（`starts[0]` 下界） | `test_single_turn_tail_does_not_swallow_the_task` |
+| `tail_rounds <= 0` 守卫 | `test_tail_start_handles_zero_rounds` |
+| turn 内摘要冻结 | `test_summary_is_frozen_within_a_turn` + 实验 A 的调用计数 |
+| 弃用 `user_preserve_budget` 告警且仍校验 | `test_retired_user_preserve_budget_*` |
+| 跨 turn 调用次数（改前 vs 改后） | `TurnHistory.refresh_view` 模拟，见 §9 |
+
+### 10.3 未验证
+
+| 断言 | 状态 |
+|---|---|
+| 长 turn 压缩能力下降（§5.2） | 没有长 turn 的真实样本；`context.compaction.stalled` 兜底未在真实 run 中触发过 |
+| 缓存命中不受影响（§1.3） | 未测；实验里 `cached_tokens` 有值但没做前后对比 |
+| framing 句对模型行为的独立贡献 | 实验 A/B 里 framing 与 tail 回退同时生效，无法分离 |
+| `summary_max_tokens` 修复消除了真实失败 | 原始失败从未复现（合成 segment 在 cap 2048 下全部成功），只能证明矛盾已消除、headroom 翻倍 |
+
+### 10.4 可重复的验证入口
+
+```bash
+# 离线（默认，不联网）
+uv run python -m pytest -q
+
+# 真实模型（联网，2 个用例，约 20s）
+SUNANGENT_LIVE_LLM=1 uv run python -m pytest -q tests/agent/test_context_live.py
+```
+
+`tests/agent/test_context_live.py` 钉住的是**结构**（视图布局、当前指令在 tail、
+turn 内冻结），不是模型输出内容——后者会漂移，不适合做断言。实验 A/B 那种
+「真实任务 + 独立验证交付物」的跑法没有固化成测试：它依赖模型能力、耗时且不稳定，
+需要时按 §10.1 的配置手工重跑。
