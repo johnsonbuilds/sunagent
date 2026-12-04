@@ -27,8 +27,11 @@ testpaths = ["tests"]
 
 [tool.hatch.build]
 exclude = [
-  "webui/frontend/node_modules",
-  "webui/frontend/.next",
+  # The Next.js sources and build output are not runtime code: a wheel ships
+  # neither, so a local build and a git-tag build produce the same wheel.
+  # Point an installed deployment at its own build with
+  # AGENT_RUNTIME_WEBUI_FRONTEND_DIR.
+  "webui/frontend",
   "**/__pycache__",
 ]
 

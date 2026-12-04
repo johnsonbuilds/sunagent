@@ -430,12 +430,24 @@ def _harness_dirs(extra_dirs: Sequence[str | Path] | None) -> list[Path]:
 
     Local first, then plugin directories, then the built-in manifests, so a
     local file always overrides a plugin's and a plugin's overrides the
-    runtime's own.
+    runtime's own.  ``harnesses_dir()`` is deliberately not reused here: it
+    falls back to the built-in directory, which would put the built-ins ahead
+    of the plugins whenever there is no local ``harnesses/``.
+
+    Deduplicated on the resolved path: in a source checkout the local
+    ``harnesses/`` *is* the built-in directory, and scanning it twice would
+    parse every manifest twice and print the same path twice in an error.
     """
-    dirs = [harnesses_dir(), *_extra_harness_dirs(extra_dirs)]
-    builtin = builtin_harnesses_dir()
-    if builtin not in dirs:
-        dirs.append(builtin)
+    candidates = [harnesses_dir(), *_extra_harness_dirs(extra_dirs),
+                  builtin_harnesses_dir()]
+    dirs: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        dirs.append(candidate)
     return dirs
 
 
@@ -448,13 +460,12 @@ def manifest_candidates(harness_id: str, *,
 
 
 def harnesses_dir() -> Path:
-    """The directory a harness listing scans first.
+    """The local ``harnesses/`` directory, whether or not it exists.
 
-    A ``harnesses/`` directory in the working directory wins over the
-    built-in manifests; :func:`list_harnesses` scans both.
+    It is the first directory a lookup scans; the built-in manifests are
+    appended by :func:`_harness_dirs`, never substituted for it.
     """
-    local = Path("harnesses")
-    return local if local.is_dir() else builtin_harnesses_dir()
+    return Path("harnesses")
 
 
 def list_harnesses(*, extra_dirs: Sequence[str | Path] | None = None,

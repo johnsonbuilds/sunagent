@@ -126,7 +126,7 @@ class Workspace(Protocol):
     which composing code (such as edit_file) relies on; paged reads join the
     selected lines and therefore drop a trailing newline.
 
-    A backend that can write outside its root exposes ``check_writable(path)``
+    A backend that can read outside its root exposes ``check_writable(path)``
     so editing tools can reject such a path before reading it; see
     :func:`check_writable`.
     """
@@ -185,3 +185,12 @@ def paginate_lines(text: str, offset: int, limit: int | None) -> dict[str, Any]:
     content = text if offset == 1 and len(selected) == total else "\n".join(selected)
     return {"content": content, "start_line": offset,
             "end_line": end, "total_lines": total, "truncated": end < total}
+
+
+__all__ = [
+    "DEFAULT_FIND_RESULTS", "DEFAULT_GREP_RESULTS", "MATCHES_PER_FILE",
+    "MAX_FILE_BYTES", "MAX_FIND_RESULTS", "MAX_GREP_RESULTS",
+    "MAX_OUTPUT_CHARS", "OUTPUTS_DIR", "PREVIEW_CHARS", "SCRIPTS_DIR",
+    "SKIP_DIRS", "ShellExecutor", "Workspace", "check_writable",
+    "error_text", "matches_path", "paginate_lines", "truncate_result",
+]

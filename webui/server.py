@@ -45,7 +45,11 @@ from agent_runtime.model_catalog import (
     ModelCatalogError,
     load_model_catalog,
 )
-from agent_runtime.plugins import discover_plugins, resolve_runtime_config
+from agent_runtime.plugins import (
+    Plugin,
+    discover_plugins,
+    resolve_runtime_config,
+)
 
 from .auth import BasicAuthMiddleware, credentials_from_env
 from .board import (
@@ -68,7 +72,8 @@ from .workspace import WorkspaceBrowser, WorkspaceError
 
 logger = logging.getLogger(__name__)
 
-FRONTEND_ROOT = Path(__file__).resolve().parent / "frontend" / "out"
+FRONTEND_ROOT = Path(os.getenv("AGENT_RUNTIME_WEBUI_FRONTEND_DIR")
+                     or Path(__file__).resolve().parent / "frontend" / "out").expanduser()
 
 _BUILD_HINT = """<!DOCTYPE html>
 <html lang="en" data-theme="dark">
@@ -95,7 +100,8 @@ _BUILD_HINT = """<!DOCTYPE html>
   <p>The Next.js UI has not been generated yet. Build it, then reload:</p>
   <code>cd webui/frontend &amp;&amp; npm install &amp;&amp; npm run build</code>
   <p>A wheel or git-tag install ships no frontend: the build output is not
-  versioned, so build it from a source checkout and point the server at it.</p>
+  versioned. Build it from a source checkout, then point the server at it
+  with <code>AGENT_RUNTIME_WEBUI_FRONTEND_DIR</code>.</p>
 </main>
 </body>
 </html>
@@ -200,10 +206,13 @@ class ExecutorStateRequest(BaseModel):
 class AgentRunner:
     """Defaults shared by every web UI session."""
 
-    def __init__(self, runtime: RuntimeConfig | None = None) -> None:
+    def __init__(self, runtime: RuntimeConfig | None = None, *,
+                 plugins: "tuple[Plugin, ...] | None" = None) -> None:
         # Discovered once: the picker, the harness resolver and every turn's
-        # tool registry must agree on the same plugin set.
-        self.plugins = discover_plugins()
+        # tool registry must agree on the same plugin set.  ``plugins`` lets a
+        # caller (a test, or a launcher that already discovered them) inject
+        # the set instead of scanning the environment again.
+        self.plugins = discover_plugins() if plugins is None else tuple(plugins)
         self.runtime = (runtime if runtime is not None
                         else resolve_runtime_config(plugins=self.plugins))
         self.catalog: ModelCatalog = load_model_catalog()
@@ -216,7 +225,7 @@ class AgentRunner:
 
     def _resolve_harness(self) -> HarnessSpec:
         try:
-            return resolve_harness(os.getenv("AGENT_RUNTIME_HARNESS"),
+            return resolve_harness(self.runtime.harness,
                                    extra_dirs=self.runtime.harness_dirs)
         except HarnessError as exc:
             logger.warning("webui.harness.invalid error=%s", exc)

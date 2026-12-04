@@ -32,9 +32,9 @@ async def _handler(**kwargs: object) -> str:
     return "ok"
 
 
-def _spec(name: str, handler=_handler) -> ToolSpec:
-    return ToolSpec(name, f"{name} tool", {"type": "object", "properties": {}},
-                    handler)
+def _spec(name: str, handler=_handler, description: str | None = None) -> ToolSpec:
+    return ToolSpec(name, description or f"{name} tool",
+                    {"type": "object", "properties": {}}, handler)
 
 
 class FakeEntryPoint:
@@ -58,26 +58,26 @@ class FakePlugin:
                  dirs_error: Exception | None = None) -> None:
         self.name = name
         self.api_version = api_version
-        self._specs = list(specs or [])
-        self._harness_dirs = list(harness_dirs)
-        self._skills_dirs = list(skills_dirs)
+        self._specs = specs
+        self._harness_dirs = harness_dirs
+        self._skills_dirs = skills_dirs
         self._specs_error = specs_error
         self._dirs_error = dirs_error
 
     def tool_specs(self, ctx: PluginContext):
         if self._specs_error is not None:
             raise self._specs_error
-        return list(self._specs)
+        return self._specs
 
     def harness_dirs(self):
         if self._dirs_error is not None:
             raise self._dirs_error
-        return list(self._harness_dirs)
+        return self._harness_dirs
 
     def skills_dirs(self):
         if self._dirs_error is not None:
             raise self._dirs_error
-        return list(self._skills_dirs)
+        return self._skills_dirs
 
 
 def _entry_points(*eps: FakeEntryPoint):
@@ -156,19 +156,23 @@ class RegistryTests(unittest.TestCase):
             create_default_registry(enabled=["nope"], plugins=[])
 
     def test_a_builtin_name_wins_over_a_plugin(self) -> None:
-        plugin = FakePlugin(specs=[_spec("read_file")])
+        plugin = FakePlugin(specs=[_spec("read_file", description="from plugin")])
         registry = create_default_registry(plugins=[plugin])
 
-        names = [schema["function"]["name"] for schema in registry.schemas]
-        self.assertEqual(names.count("read_file"), 1)
+        schemas = [schema["function"] for schema in registry.schemas
+                   if schema["function"]["name"] == "read_file"]
+        self.assertEqual(len(schemas), 1)
+        self.assertNotEqual(schemas[0]["description"], "from plugin")
 
     def test_the_first_plugin_wins_a_name_collision(self) -> None:
-        first = FakePlugin(name="a", specs=[_spec("dup")])
-        second = FakePlugin(name="b", specs=[_spec("dup")])
+        first = FakePlugin(name="a", specs=[_spec("dup", description="from a")])
+        second = FakePlugin(name="b", specs=[_spec("dup", description="from b")])
         registry = create_default_registry(plugins=[first, second])
 
-        names = [schema["function"]["name"] for schema in registry.schemas]
-        self.assertEqual(names.count("dup"), 1)
+        schemas = [schema["function"] for schema in registry.schemas
+                   if schema["function"]["name"] == "dup"]
+        self.assertEqual(len(schemas), 1)
+        self.assertEqual(schemas[0]["description"], "from a")
 
     def test_a_raising_tool_specs_loses_only_that_plugin(self) -> None:
         broken = FakePlugin(name="broken", specs_error=RuntimeError("nope"))
@@ -238,6 +242,27 @@ class CollectPluginDirsTests(unittest.TestCase):
             plugins = [FakePlugin(harness_dirs=[Path(root) / "absent"])]
             self.assertEqual(collect_plugin_dirs(plugins, "harness_dirs"), ())
 
+    def test_a_bare_path_is_rejected_instead_of_iterated(self) -> None:
+        # A plugin that forgets the list must not have its Path walked.
+        with tempfile.TemporaryDirectory() as root:
+            plugins = [FakePlugin(harness_dirs=Path(root))]
+            self.assertEqual(collect_plugin_dirs(plugins, "harness_dirs"), ())
+
+    def test_a_bare_string_does_not_add_the_filesystem_root(self) -> None:
+        # Iterating a str walks its characters, and Path("/") is a directory.
+        with tempfile.TemporaryDirectory() as root:
+            plugins = [FakePlugin(harness_dirs=str(Path(root)))]
+            self.assertEqual(collect_plugin_dirs(plugins, "harness_dirs"), ())
+
+    def test_a_non_iterable_contribution_is_skipped(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            good = Path(root) / "good"
+            good.mkdir()
+            plugins = [FakePlugin(name="bad", harness_dirs=42),
+                       FakePlugin(name="good", harness_dirs=[good])]
+            self.assertEqual(collect_plugin_dirs(plugins, "harness_dirs"),
+                             (str(good),))
+
 
 class ResolveRuntimeConfigTests(unittest.TestCase):
     def test_no_plugins_freezes_empty_tuples(self) -> None:
@@ -275,6 +300,24 @@ class PluginToolSpecsTests(unittest.TestCase):
             handler = _handler
 
         plugin = FakePlugin(specs=[Nameless(), _spec("good")])
+        specs = plugin_tool_specs([plugin], PluginContext())
+
+        self.assertEqual([spec.name for spec in specs], ["good"])
+
+    def test_a_bare_spec_is_rejected_instead_of_iterated(self) -> None:
+        plugin = FakePlugin(specs=_spec("solo"))
+        self.assertEqual(plugin_tool_specs([plugin], PluginContext()), [])
+
+    def test_a_spec_whose_schema_raises_is_dropped_alone(self) -> None:
+        class Exploding:
+            name = "boom"
+            handler = _handler
+
+            @property
+            def schema(self):
+                raise RuntimeError("nope")
+
+        plugin = FakePlugin(specs=[Exploding(), _spec("good")])
         specs = plugin_tool_specs([plugin], PluginContext())
 
         self.assertEqual([spec.name for spec in specs], ["good"])

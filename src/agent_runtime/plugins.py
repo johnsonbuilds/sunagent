@@ -121,6 +121,28 @@ def _spec_problem(spec: Any) -> str | None:
     return None
 
 
+def _contribution(raw: Any, attr: str, plugin: Any) -> list[Any]:
+    """The items a plugin returned, or ``[]`` when the shape is unusable.
+
+    A bare ``str`` / ``bytes`` / ``Path`` is rejected explicitly rather than
+    iterated: a string would be walked character by character, and
+    ``Path("/")`` is a directory, so a plugin that forgot the list would
+    silently add the filesystem root to the search path.
+    """
+    if raw is None:
+        return []
+    if isinstance(raw, (str, bytes, Path)):
+        logger.warning("plugin.%s.not_a_list name=%s got=%s",
+                       attr, _plugin_name(plugin), type(raw).__name__)
+        return []
+    try:
+        return list(raw)
+    except Exception as exc:
+        logger.warning("plugin.%s.unusable name=%s error=%s",
+                       attr, _plugin_name(plugin), exc)
+        return []
+
+
 def plugin_tool_specs(plugins: Sequence[Plugin],
                       ctx: PluginContext) -> list[ToolSpec]:
     """Tool specs contributed by ``plugins``, validated one by one.
@@ -137,8 +159,11 @@ def plugin_tool_specs(plugins: Sequence[Plugin],
             logger.warning("plugin.tool_specs.failed name=%s error=%s",
                            _plugin_name(plugin), exc)
             continue
-        for spec in contributed or ():
-            problem = _spec_problem(spec)
+        for spec in _contribution(contributed, "tool_specs", plugin):
+            try:
+                problem = _spec_problem(spec)
+            except Exception as exc:  # a property that raises is a bad spec
+                problem = f"unreadable spec: {exc}"
             if problem is not None:
                 logger.warning(
                     "plugin.tool_spec.invalid plugin=%s name=%s error=%s",
@@ -166,11 +191,16 @@ def collect_plugin_dirs(plugins: Sequence[Plugin], attr: str) -> tuple[str, ...]
             logger.warning("plugin.%s.failed name=%s error=%s",
                            attr, _plugin_name(plugin), exc)
             continue
-        for item in raw or ():
-            path = Path(item).expanduser()
-            if not path.is_dir():
-                logger.warning("plugin.%s.missing name=%s path=%s",
-                               attr, _plugin_name(plugin), path)
+        for item in _contribution(raw, attr, plugin):
+            try:
+                path = Path(item).expanduser()
+                if not path.is_dir():
+                    logger.warning("plugin.%s.missing name=%s path=%s",
+                                   attr, _plugin_name(plugin), path)
+                    continue
+            except Exception as exc:  # a path-like that cannot be built
+                logger.warning("plugin.%s.invalid name=%s item=%r error=%s",
+                               attr, _plugin_name(plugin), item, exc)
                 continue
             dirs.append(str(path))
     return tuple(dirs)

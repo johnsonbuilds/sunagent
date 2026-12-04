@@ -8,7 +8,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).parents[2]))
 sys.path.insert(0, str(Path(__file__).parents[2] / "src"))
 
-from agent_runtime.harness import list_harnesses
+from agent_runtime.harness import list_harnesses, manifest_candidates
 
 MANIFEST = """\
 id: {harness_id}
@@ -169,6 +169,38 @@ class ExtraDirsTests(unittest.TestCase):
                 specs = list_harnesses(extra_dirs=())
 
         self.assertEqual([spec.id for spec in specs], ["builtin-v1", "local-v1"])
+
+    def test_a_plugin_overrides_a_builtin_harness(self) -> None:
+        # No local ./harnesses/ at all: the built-in directory must not be
+        # substituted for it, or the built-ins would outrank the plugins.
+        with TemporaryDirectory() as root:
+            absent = Path(root) / "absent"
+            plugin = Path(root) / "plugin"
+            builtin = Path(root) / "builtin"
+            write_manifest(plugin, "shared-v1", system="from plugin")
+            write_manifest(builtin, "shared-v1", system="from builtin")
+
+            with patch("agent_runtime.harness.loader.harnesses_dir",
+                       return_value=absent), \
+                 patch("agent_runtime.harness.loader.builtin_harnesses_dir",
+                       return_value=builtin):
+                specs = list_harnesses(extra_dirs=[plugin])
+
+        self.assertEqual([spec.id for spec in specs], ["shared-v1"])
+        self.assertEqual(specs[0].prompt.system, "from plugin")
+
+    def test_the_builtin_directory_is_not_scanned_twice(self) -> None:
+        # In a source checkout the local harnesses/ *is* the built-in one;
+        # a relative/absolute mismatch used to add it twice.
+        with TemporaryDirectory() as root:
+            directory = Path(root)
+            with patch("agent_runtime.harness.loader.harnesses_dir",
+                       return_value=directory), \
+                 patch("agent_runtime.harness.loader.builtin_harnesses_dir",
+                       return_value=directory):
+                candidates = manifest_candidates("x", extra_dirs=())
+
+        self.assertEqual(len(candidates), 1)
 
 
 if __name__ == "__main__":

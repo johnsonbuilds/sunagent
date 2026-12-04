@@ -34,7 +34,8 @@ from pathlib import Path
 
 # The project root, i.e. the directory that holds ``src/`` and ``webui/``.
 # Anchored on this module so the default root ignores the process cwd.
-_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_MODULE_PATH = Path(__file__).resolve()
+_PROJECT_ROOT = _MODULE_PATH.parents[2]
 
 DEFAULT_HOME_DIRNAME = "workspace"
 
@@ -52,10 +53,12 @@ def _default_home() -> Path:
     ``parents[2]`` of this module is the project root in a checkout and the
     interpreter's ``lib/pythonX.Y`` once the package lives in ``site-packages``
     — writing there would put sessions and traces inside the venv, where a
-    rebuild silently deletes them (or a read-only install raises).
+    rebuild silently deletes them (or a read-only install raises).  The
+    installed check looks at the module path itself, because ``parents[2]``
+    sits one level *above* ``site-packages``.
     """
     if ((_PROJECT_ROOT / "pyproject.toml").is_file()
-            and not _in_site_packages(_PROJECT_ROOT)):
+            and not _in_site_packages(_MODULE_PATH)):
         return _PROJECT_ROOT / DEFAULT_HOME_DIRNAME
     raw = os.getenv("XDG_DATA_HOME")
     base = Path(raw).expanduser() if raw else Path.home() / ".local" / "share"
@@ -118,6 +121,8 @@ def plugin_dir(name: str) -> Path:
     audit log, mutable selector overrides) must not be writable by the model
     it describes.
     """
+    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+        raise ValueError(f"invalid plugin name: {name!r}")
     return runtime_home() / "plugins" / name
 
 

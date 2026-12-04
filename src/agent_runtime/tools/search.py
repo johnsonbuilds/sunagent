@@ -235,10 +235,11 @@ def find_files_spec(workspace: Workspace) -> ToolSpec:
                     {"type": "object", "properties": {
                         "pattern": {"type": "string",
                                     "description": "Wildcard pattern matched "
-                                                   "against workspace-relative "
-                                                   "file paths"},
+                                                   "against file paths relative "
+                                                   "to the search directory"},
                         "path": {"type": "string",
-                                 "description": "Directory to search",
+                                 "description": "Directory to search (absolute, "
+                                                "or relative to the workspace root)",
                                  "default": "."},
                         "max_results": {"type": "integer",
                                         "description": "Maximum paths",
