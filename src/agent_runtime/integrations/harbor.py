@@ -47,7 +47,7 @@ class HarborAgent(BaseAgent):
 
     def __init__(self, *args: Any, llm: Any | None = None, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        load_dotenv(override=True)
+        load_dotenv(override=False)
         # Harbor tasks must never receive persistent memory: the memory
         # tree is host-local state, and injecting it would leak context
         # across tasks.  Disabling it on the config (not on

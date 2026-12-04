@@ -28,7 +28,7 @@ from agent_runtime.tools import create_default_registry
 
 
 async def _run() -> None:
-    load_dotenv(override=True)
+    load_dotenv(override=False)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--trace",

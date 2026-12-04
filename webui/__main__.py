@@ -69,7 +69,7 @@ def main() -> None:
     except ImportError as exc:  # pragma: no cover - dependency guard
         raise SystemExit("The web UI needs uvicorn: pip install fastapi uvicorn") from exc
 
-    load_dotenv(override=True)
+    load_dotenv(override=False)
     warning = auth_warning()
     if warning is None:
         print("webui: authentication enabled")

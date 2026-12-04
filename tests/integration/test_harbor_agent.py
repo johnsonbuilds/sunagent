@@ -74,6 +74,16 @@ class FakeLLM:
 
 
 class HarborAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self) -> None:
+        # The developer's .env may configure a workspace; these tests assert
+        # on the unconfigured default, so pin it explicitly.  An empty value
+        # reads as "unset", and load_dotenv(override=False) leaves it alone.
+        from unittest.mock import patch
+
+        self._env = patch.dict(environ, {"AGENT_RUNTIME_WORKSPACE": ""})
+        self._env.start()
+        self.addCleanup(self._env.stop)
+
     async def test_persistent_memory_is_force_disabled(self) -> None:
         previous = environ.get(ENV_MEMORY)
         environ[ENV_MEMORY] = "1"

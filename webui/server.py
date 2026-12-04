@@ -283,7 +283,7 @@ def create_app(store: SessionStore | None = None,
                workspace: WorkspaceBrowser | None = None,
                enable_executor: bool = True) -> FastAPI:
     """Build the web UI FastAPI app."""
-    load_dotenv(override=True)
+    load_dotenv(override=False)
     credentials = credentials_from_env()
     sessions = store if store is not None else SessionStore()
     sessions.load()
