@@ -250,6 +250,74 @@ class SkillsGeneTests(unittest.TestCase):
                             from_dict({}).genes_hash)
 
 
+class ExtraSkillDirsTests(unittest.TestCase):
+    """Plugin-contributed skill directories, searched after the local one."""
+
+    def test_a_plugin_directory_is_searched(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / "local"
+            plugin = root / "plugin"
+            _write_skill(local, "local-skill", "local body")
+            _write_skill(plugin, "plugin-skill", "plugin body")
+
+            (skill,) = resolve_skills(["plugin-skill"], skills_dir=local,
+                                      extra_dirs=[plugin])
+
+        self.assertEqual(skill.name, "plugin-skill")
+        self.assertEqual(skill.content, "plugin body")
+
+    def test_the_local_directory_wins_a_name_collision(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / "local"
+            plugin = root / "plugin"
+            _write_skill(local, "shared", "from local")
+            _write_skill(plugin, "shared", "from plugin")
+
+            (skill,) = resolve_skills(["shared"], skills_dir=local,
+                                      extra_dirs=[plugin])
+
+        self.assertEqual(skill.content, "from local")
+
+    def test_an_empty_tuple_disables_plugin_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / "local"
+            plugin = root / "plugin"
+            _write_skill(plugin, "plugin-skill", "plugin body")
+
+            with self.assertRaises(HarnessError):
+                resolve_skills(["plugin-skill"], skills_dir=local,
+                               extra_dirs=())
+
+    def test_none_merges_the_discovered_plugin_directories(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            local = root / "local"
+            plugin = root / "plugin"
+            _write_skill(plugin, "plugin-skill", "plugin body")
+
+            class FakePlugin:
+                name = "fake"
+                api_version = 1
+
+                def tool_specs(self, ctx):
+                    return []
+
+                def harness_dirs(self):
+                    return []
+
+                def skills_dirs(self):
+                    return [plugin]
+
+            with patch("agent_runtime.plugins.discover_plugins",
+                       return_value=(FakePlugin(),)):
+                (skill,) = resolve_skills(["plugin-skill"], skills_dir=local)
+
+        self.assertEqual(skill.name, "plugin-skill")
+
+
 if __name__ == "__main__":
     import sys as _sys
     from pathlib import Path as _Path

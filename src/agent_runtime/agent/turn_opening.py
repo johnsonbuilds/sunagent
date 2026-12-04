@@ -38,7 +38,8 @@ def open_turn(*, conversation: Conversation, harness: HarnessSpec,
     inserted (and will therefore reach the model).
     """
     config = runtime if runtime is not None else RuntimeConfig.from_env()
-    skills = resolve_skills(list(harness.skills), skills_dir=config.skills_dir)
+    skills = resolve_skills(list(harness.skills), skills_dir=config.skills_dir,
+                            extra_dirs=config.skills_dirs)
     skills_block = render_skills_block(skills)
     memory_view = render_memory_block(workspace, enabled=config.memory_enabled,
                                       memory_dir=config.memory_dir)

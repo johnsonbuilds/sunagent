@@ -1,6 +1,6 @@
 [project]
 name = "sunagent"
-version = "0.1.0"
+version = "3.5.0"
 description = "Small, composable exercises for learning agent systems"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
-agent = "run_agent:main"
+agent = "agent_runtime.cli:main"
 webui = "webui.__main__:main"
 
 [build-system]
@@ -34,6 +34,12 @@ exclude = [
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/agent_runtime", "webui"]
+
+# The manifests live at the repository root (they are meant to be edited and
+# compared), so a wheel has to carry a copy inside the package for
+# ``builtin_harnesses_dir()`` to find them after installation.
+[tool.hatch.build.targets.wheel.force-include]
+"harnesses" = "agent_runtime/harnesses"
 
 [dependency-groups]
 dev = [

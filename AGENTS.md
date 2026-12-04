@@ -28,6 +28,7 @@ Tool error messages state only verified facts, never guess intent.
 
 - The **Web UI** (`webui/`) is the primary, actively maintained channel:
   product features, session persistence, and UX work land there first.
-- The **CLI** (`run_agent.py` and its terminal renderer) is a debugging and
-  benchmark convenience, not a maintenance priority. Keep it working, but do
-  not add features there first and do not block Web UI work on CLI parity.
+- The **CLI** (`agent_runtime/cli.py`, installed as `agent`, and its terminal
+  renderer) is a debugging and benchmark convenience, not a maintenance
+  priority. Keep it working, but do not add features there first and do not
+  block Web UI work on CLI parity.

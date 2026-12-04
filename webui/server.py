@@ -45,6 +45,7 @@ from agent_runtime.model_catalog import (
     ModelCatalogError,
     load_model_catalog,
 )
+from agent_runtime.plugins import discover_plugins, resolve_runtime_config
 
 from .auth import BasicAuthMiddleware, credentials_from_env
 from .board import (
@@ -93,6 +94,8 @@ _BUILD_HINT = """<!DOCTYPE html>
   <h1>SunAgent frontend is not built</h1>
   <p>The Next.js UI has not been generated yet. Build it, then reload:</p>
   <code>cd webui/frontend &amp;&amp; npm install &amp;&amp; npm run build</code>
+  <p>A wheel or git-tag install ships no frontend: the build output is not
+  versioned, so build it from a source checkout and point the server at it.</p>
 </main>
 </body>
 </html>
@@ -198,22 +201,34 @@ class AgentRunner:
     """Defaults shared by every web UI session."""
 
     def __init__(self, runtime: RuntimeConfig | None = None) -> None:
-        self.runtime = runtime if runtime is not None else RuntimeConfig.from_env()
+        # Discovered once: the picker, the harness resolver and every turn's
+        # tool registry must agree on the same plugin set.
+        self.plugins = discover_plugins()
+        self.runtime = (runtime if runtime is not None
+                        else resolve_runtime_config(plugins=self.plugins))
         self.catalog: ModelCatalog = load_model_catalog()
         self.harness: HarnessSpec = self._resolve_harness()
-        listed = list_harnesses()
+        listed = list_harnesses(extra_dirs=self.runtime.harness_dirs)
         if not any(spec.id == self.harness.id for spec in listed):
             listed = [self.harness, *listed]
         self.harnesses: list[HarnessSpec] = listed
         self.stream = self.runtime.streaming
 
-    @staticmethod
-    def _resolve_harness() -> HarnessSpec:
+    def _resolve_harness(self) -> HarnessSpec:
         try:
-            return resolve_harness(os.getenv("AGENT_RUNTIME_HARNESS"))
+            return resolve_harness(os.getenv("AGENT_RUNTIME_HARNESS"),
+                                   extra_dirs=self.runtime.harness_dirs)
         except HarnessError as exc:
             logger.warning("webui.harness.invalid error=%s", exc)
-            return resolve_harness(None)
+            return resolve_harness(None, extra_dirs=self.runtime.harness_dirs)
+
+    def require_harness(self, harness_id: str) -> HarnessSpec:
+        """Resolve a harness id the picker offered, or 400."""
+        try:
+            return resolve_harness(harness_id,
+                                   extra_dirs=self.runtime.harness_dirs)
+        except HarnessError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     def status(self) -> dict[str, Any]:
         """Browser-safe startup view: ids and labels, never secrets."""
@@ -409,7 +424,7 @@ def create_app(store: SessionStore | None = None,
         if model:
             _require_model(runner.catalog, model)
         if harness:
-            _require_harness(harness)
+            runner.require_harness(harness)
         session = sessions.create(
             title or None,
             model=model or runner.catalog.default,
@@ -434,7 +449,7 @@ def create_app(store: SessionStore | None = None,
                 raise HTTPException(
                     status_code=409,
                     detail="harness is locked for this session")
-            _require_harness(payload.harness or "")
+            runner.require_harness(payload.harness or "")
 
         if payload.title is not None:
             session.title = payload.title.strip() or session.title
@@ -553,7 +568,7 @@ def create_app(store: SessionStore | None = None,
         if payload.model:
             _require_model(runner.catalog, payload.model)
         if payload.harness:
-            _require_harness(payload.harness)
+            runner.require_harness(payload.harness)
         try:
             tasks.create(payload.title, description=payload.description,
                          status=payload.status, priority=payload.priority,
@@ -580,7 +595,7 @@ def create_app(store: SessionStore | None = None,
         if patch.get("model"):
             _require_model(runner.catalog, patch["model"])
         if patch.get("harness"):
-            _require_harness(patch["harness"])
+            runner.require_harness(patch["harness"])
 
         linked = sessions.get(before.session_id) if before.session_id else None
         harness_edit = ("harness" in patch
@@ -969,18 +984,12 @@ def _require_model(catalog: ModelCatalog, model_id: str) -> None:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _require_harness(harness_id: str) -> HarnessSpec:
-    try:
-        return resolve_harness(harness_id)
-    except HarnessError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-
 def _resolve_snapshot(session: Session, runner: AgentRunner) -> TurnSnapshot:
     try:
         return resolve_turn(catalog=runner.catalog, model_id=session.model,
                             harness_id=session.harness,
-                            base_runtime=runner.runtime)
+                            base_runtime=runner.runtime,
+                            plugins=runner.plugins)
     except (ModelCatalogError, HarnessError) as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:

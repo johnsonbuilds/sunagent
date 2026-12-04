@@ -226,6 +226,21 @@ class ApplyPatchTests(unittest.IsolatedAsyncioTestCase):
                     "edits": edits(("x", "y"))})
 
 
+    async def test_an_external_file_fails_fast_as_escapes(self) -> None:
+        # Rejected before the read: the model must see the real reason, not
+        # a misleading "cannot read file".
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "a.py"
+            target.write_text("x = 1\n", encoding="utf-8")
+            registry = make_registry(directory)
+
+            with self.assertRaisesRegex(ValueError, "escapes the workspace"):
+                await registry.execute("apply_patch", {
+                    "path": str(target),
+                    "edits": edits(("x = 1", "x = 2"))})
+
+
 if __name__ == "__main__":
     import sys as _sys
     from pathlib import Path as _Path

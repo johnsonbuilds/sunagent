@@ -8,7 +8,8 @@ plus one line in :func:`builtin_tool_specs`.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import logging
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Protocol
 
 from agent_runtime.execution.base import ShellExecutor, Workspace
@@ -29,7 +30,10 @@ from .shell import run_command_spec
 from .symbols import TreeSitterIndex, find_references_spec, find_symbol_spec
 
 if TYPE_CHECKING:
+    from agent_runtime.plugins import Plugin
     from agent_runtime.runtime_config import RuntimeConfig
+
+logger = logging.getLogger(__name__)
 
 
 class ToolExecutor(Protocol):
@@ -114,6 +118,7 @@ def create_default_registry(executor: ShellExecutor | None = None,
                             enabled: list[str] | None = None,
                             workspace: Workspace | None = None, *,
                             runtime: "RuntimeConfig | None" = None,
+                            plugins: "Sequence[Plugin] | None" = None,
                             ) -> ToolRegistry:
     """Build the tool registry, optionally filtered by the harness gene.
 
@@ -127,13 +132,29 @@ def create_default_registry(executor: ShellExecutor | None = None,
     ``runtime`` supplies the guard policy / workspace root when the
     caller has a resolved ``RuntimeConfig``; omitting it resolves the
     environment once inside the defaults.
+
+    ``plugins`` are the discovered plugins whose tools are appended after
+    the built-ins.  ``None`` discovers them; pass a sequence to inject fakes
+    in tests or to reuse a composition root's already-discovered tuple.
     """
+    from agent_runtime.plugins import PluginContext, discover_plugins, plugin_tool_specs
+
     shell_executor = (executor if executor is not None
                       else LocalShellExecutor(runtime=runtime))
     file_workspace = (workspace if workspace is not None
                       else LocalWorkspace(runtime=runtime))
     specs = builtin_tool_specs(shell_executor, file_workspace, runtime)
     by_name = {spec.name: spec for spec in specs}
+    ctx = PluginContext(runtime=runtime, workspace=file_workspace,
+                        executor=shell_executor)
+    for spec in plugin_tool_specs(
+            discover_plugins() if plugins is None else plugins, ctx):
+        if spec.name in by_name:
+            # Built-ins win: a plugin must not shadow a core tool.
+            logger.warning("plugin.tool.duplicate name=%s", spec.name)
+            continue
+        by_name[spec.name] = spec
+        specs.append(spec)
     if enabled is None:
         return ToolRegistry(specs, workspace=file_workspace)
     unknown = [name for name in enabled if name not in by_name]

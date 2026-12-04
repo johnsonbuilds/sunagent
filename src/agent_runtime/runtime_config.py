@@ -100,6 +100,19 @@ class RuntimeConfig:
     memory_dir: str | None = None
     skills_dir: str = DEFAULT_SKILLS_DIR
     harness: str | None = None
+    # Extra harness / skills directories contributed by plugins.  ``None``
+    # means "discover them from the installed plugins"; ``()`` means "scan only
+    # the local and built-in directories" (test isolation, or a composition
+    # root that already froze the answer).  The default must stay ``None``:
+    # ``()`` would silently drop plugin assets on every path that forwards the
+    # config unchanged.
+    harness_dirs: tuple[str, ...] | None = None
+    skills_dirs: tuple[str, ...] | None = None
+    # Read outside ``workspace_root``.  Plugin assets (skills, references)
+    # live in ``site-packages``, so a strict root would make them unreadable;
+    # writes stay locked to the root either way.  Set
+    # ``AGENT_RUNTIME_ALLOW_EXTERNAL_READS=0`` for a read-only deployment.
+    allow_external_reads: bool = True
 
     @classmethod
     def from_env(cls, **overrides: Any) -> RuntimeConfig:
@@ -189,6 +202,12 @@ class RuntimeConfig:
                           if memory_override is None
                           else bool(memory_override))
 
+        external_reads_override = overrides.get("allow_external_reads", None)
+        allow_external_reads = (
+            _env_flag("AGENT_RUNTIME_ALLOW_EXTERNAL_READS", True)
+            if external_reads_override is None
+            else bool(external_reads_override))
+
         return cls(
             model=pick("model", _env_str("MODEL_ID", DEFAULT_MODEL)),
             base_url=pick("base_url", _env_optional_str("LLM_BASE_URL")),
@@ -212,6 +231,9 @@ class RuntimeConfig:
                              _env_optional_str(ENV_SKILLS_DIR))
                         or DEFAULT_SKILLS_DIR),
             harness=pick("harness", _env_optional_str("AGENT_RUNTIME_HARNESS")),
+            harness_dirs=pick("harness_dirs", None),
+            skills_dirs=pick("skills_dirs", None),
+            allow_external_reads=allow_external_reads,
         )
 
 

@@ -224,6 +224,24 @@ class RunRecordPolicyTests(unittest.IsolatedAsyncioTestCase):
                           if event.event_type == "run.config")
             self.assertIs(config["runtime"]["reasoning_echo"], True)
 
+    async def test_run_config_records_the_external_read_switch(self) -> None:
+        # The file-tool boundary is part of what a run could see, so a
+        # post-mortem must be able to tell the two modes apart.
+        from agent_runtime.runtime_config import RuntimeConfig
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "run.jsonl"
+            trace = self._trace(path, retain_events="control")
+            runtime = RuntimeConfig(model="m", base_url=None,
+                                    allow_external_reads=False)
+            trace.record_config(model_params={"model": runtime.model},
+                                tools=[], runtime=runtime)
+            await trace.flush()
+
+            config = next(event.data for event in trace.events
+                          if event.event_type == "run.config")
+            self.assertIs(config["runtime"]["allow_external_reads"], False)
+
     async def test_explicit_reasoning_echo_wins_over_the_runtime_guess(self) -> None:
         # integrations/harbor.py constructs the adapter with a model that can
         # differ from runtime.model, so the recorded bit must come from the

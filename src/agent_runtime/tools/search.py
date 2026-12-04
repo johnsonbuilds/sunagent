@@ -203,8 +203,8 @@ def grep_search_spec(workspace: Workspace) -> ToolSpec:
                                     "description": "Regular expression "
                                                    "(Python re syntax)"},
                         "path": {"type": "string",
-                                 "description": "Directory inside the workspace "
-                                                "to search",
+                                 "description": "Directory to search (absolute, "
+                                                "or relative to the workspace root)",
                                  "default": "."},
                         "include": {"type": "string",
                                     "description": "Basename wildcard filter, "
