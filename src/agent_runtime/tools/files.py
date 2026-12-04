@@ -11,7 +11,7 @@ from __future__ import annotations
 from pathlib import PurePosixPath
 from typing import Any
 
-from agent_runtime.execution.base import Workspace, error_text
+from agent_runtime.execution.base import Workspace, check_writable, error_text
 from agent_runtime.execution.local import LocalWorkspace
 from agent_runtime.execution.base import OUTPUTS_DIR
 from agent_runtime.tools.edit_match import MatchError, apply_edit
@@ -79,6 +79,7 @@ async def edit_file(path: str, old_text: str, new_text: str, *,
     if not old_text:
         raise ValueError("old_text must not be empty")
     ws = workspace or LocalWorkspace()
+    check_writable(ws, path)
     read = await ws.read_file(path)
     if "error" in read:
         raise ValueError(
@@ -127,7 +128,8 @@ def read_file_spec(workspace: Workspace) -> ToolSpec:
                     "result reports truncated: true.",
                     {"type": "object", "properties": {
                         "path": {"type": "string",
-                                 "description": "File path inside the workspace"},
+                                 "description": "File path (absolute, or "
+                                                "relative to the workspace root)"},
                         "offset": {"type": "integer",
                                    "description": "First line to return (1-based)",
                                    "default": 1},
@@ -167,7 +169,8 @@ def list_dir_spec(workspace: Workspace) -> ToolSpec:
                     "then files).",
                     {"type": "object", "properties": {
                         "path": {"type": "string",
-                                 "description": "Directory path inside the workspace",
+                                 "description": "Directory path (absolute, or "
+                                                "relative to the workspace root)",
                                  "default": "."}},
                      "required": []},
                     partial(list_dir, workspace=workspace))

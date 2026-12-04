@@ -155,9 +155,12 @@ cmd_start() {
     return 1
   fi
 
+
   sanitize_proxy_env
 
-  # 启动前校验 harness 是否存在，失败直接报错而不是静默回落
+  # 启动前校验 harness 是否存在，失败直接报错而不是静默回落。
+  # 校验交给 `webui --harness`（resolve_harness 会扫插件目录）；shell 层的
+  # ./harnesses/*.yaml 文件检查会误拒插件自带的 harness。
   if [[ -n "$harness" ]]; then
     if [[ ! -f "harnesses/${harness}.yaml" && ! -f "$harness" ]]; then
       echo "错误: harness '$harness' 不存在（harnesses/${harness}.yaml 或文件路径 $harness）" >&2
@@ -165,6 +168,7 @@ cmd_start() {
       return 1
     fi
   fi
+
 
   # FastAPI 托管的是 Next.js 的静态导出产物；源码改动后先重建。
   if ! cmd_build_frontend; then

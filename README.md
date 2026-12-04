@@ -49,12 +49,24 @@ MODEL_ID=your-model
 Run one prompt, or omit it for interactive mode:
 
 ```bash
-uv run python run_agent.py "List the files in the current directory"
-uv run python run_agent.py --harness tb-v8 "Fix the failing test"
-uv run python run_agent.py --trace workspace/traces/demo.jsonl "Inspect the repo"
+uv run agent "List the files in the current directory"
+uv run agent --harness tb-v8 "Fix the failing test"
+uv run agent --trace workspace/traces/demo.jsonl "Inspect the repo"
 ```
 
+`agent` is the installed console script (`agent_runtime.cli`);
+`uv run python run_agent.py` still works from a checkout as a shim.
 Without `--harness`, the runtime uses `AGENT_RUNTIME_HARNESS`, then `common-v0`.
+
+### File tool boundary
+
+`read_file` / `list_dir` / `grep_search` / `find_files` may read outside the
+workspace root by default, because plugin assets (skills, `references/`) are
+installed in `site-packages`. Writes never leave the root: `write_file`,
+`edit_file` and `apply_patch` reject an outside path with
+`path escapes the workspace`. This is a usability trade-off, not a security
+boundary — for a read-only or exposed deployment set
+`AGENT_RUNTIME_ALLOW_EXTERNAL_READS=0` to restore strict isolation.
 
 ### Web UI
 

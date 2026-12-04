@@ -16,6 +16,8 @@ workspace/                     ← AGENT_RUNTIME_HOME (default: <repo>/workspace
 │   └── run-<hex12>.jsonl
 ├── metrics/                   one JSONL index of run-level measurements
 │   └── runs.jsonl
+├── plugins/                   per-plugin data, one directory per plugin name
+│   └── <plugin>/              e.g. an audit log the model must not write
 ├── board_events.jsonl         one JSONL line per board lifecycle change
 └── memory/                    persistent cross-session memory (AGENT_RUNTIME_MEMORY=1)
     └── <whatever the agent organizes>
@@ -24,6 +26,12 @@ workspace/                     ← AGENT_RUNTIME_HOME (default: <repo>/workspace
 The root is resolved in one place — `src/agent_runtime/storage.py` —
 so "where does this write?" always has the same answer.  Set
 `AGENT_RUNTIME_HOME` to move the whole tree.
+
+The default depends on how the runtime was installed: a source checkout
+keeps its state in `<repo>/workspace`, while an installed package (wheel /
+git tag, i.e. `site-packages`) falls back to `$XDG_DATA_HOME/sunagent`
+(default `~/.local/share/sunagent`) so reinstalling the venv cannot delete
+it.  `AGENT_RUNTIME_HOME` wins in both cases.
 
 `workspace/` is git-ignored: it is disposable run state.
 
@@ -38,8 +46,9 @@ so "where does this write?" always has the same answer.  Set
 | Artifact | Path | Written by |
 |---|---|---|
 | Browser conversations | `workspace/sessions/sess-*.json` | `webui/sessions.py` (`SessionStore.save`) |
-| Run traces | `workspace/traces/run-*.jsonl` | `src/agent_runtime/trace.py` (`RunTrace._write_events`), via `webui/server.py` and `run_agent.py` |
-| Run metrics index | `workspace/metrics/runs.jsonl` | the run owner (`webui/server.py`, `run_agent.py`, `integrations/harbor.py`) via `src/agent_runtime/metrics.py` (`afinalize_run` → `finalize_run` → `append_run_metrics`) |
+| Run traces | `workspace/traces/run-*.jsonl` | `src/agent_runtime/trace.py` (`RunTrace._write_events`), via `webui/server.py` and `agent_runtime/cli.py` |
+| Run metrics index | `workspace/metrics/runs.jsonl` | the run owner (`webui/server.py`, `agent_runtime/cli.py`, `integrations/harbor.py`) via `src/agent_runtime/metrics.py` (`afinalize_run` → `finalize_run` → `append_run_metrics`) |
+| Plugin data | `workspace/plugins/<name>/**` | the plugin itself, through `storage.plugin_dir(name)` |
 | Board lifecycle events | `workspace/board_events.jsonl` | `webui/board.py` (`_append_event`), from every board mutation |
 | Persistent memory | `workspace/memory/**` | the agent itself, with the ordinary file tools (`src/agent_runtime/memory.py` renders the listing) |
 

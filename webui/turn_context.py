@@ -9,12 +9,14 @@ session change mid-run cannot affect the turn already executing.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 
 from agent_runtime.agent.llm_request import ChatModel
 from agent_runtime.agent.turn_factory import SummarizerFactory
 from agent_runtime.harness import HarnessSpec, resolve_harness
 from agent_runtime.model_catalog import ModelCatalog, ModelEntry
+from agent_runtime.plugins import Plugin
 from agent_runtime.providers import OpenAICompatibleLLM
 from agent_runtime.runtime_config import RuntimeConfig
 from agent_runtime.tools import ToolExecutor, create_default_registry
@@ -47,20 +49,26 @@ def _summarizer_factory(runtime: RuntimeConfig) -> SummarizerFactory:
     return _build
 
 
-def _turn_tools(harness: HarnessSpec, runtime: RuntimeConfig) -> ToolExecutor:
+def _turn_tools(harness: HarnessSpec, runtime: RuntimeConfig,
+                plugins: Sequence[Plugin] | None) -> ToolExecutor:
     """Tools of one harness, filtered by its ``tools.enabled`` gene."""
     return create_default_registry(enabled=list(harness.tools.enabled),
-                                   runtime=runtime)
+                                   runtime=runtime, plugins=plugins)
 
 
 def resolve_turn(*, catalog: ModelCatalog, model_id: str | None,
                  harness_id: str | None,
-                 base_runtime: RuntimeConfig) -> TurnSnapshot:
-    """Freeze the catalog entry and harness into one turn snapshot."""
+                 base_runtime: RuntimeConfig,
+                 plugins: Sequence[Plugin] | None = None) -> TurnSnapshot:
+    """Freeze the catalog entry and harness into one turn snapshot.
+
+    ``plugins`` is the composition root's already-discovered tuple; ``None``
+    lets the registry discover them itself.
+    """
     entry: ModelEntry = catalog.require(model_id)
     runtime = replace(base_runtime, model=entry.model_id,
                       base_url=entry.base_url, api_key=entry.api_key)
-    harness = resolve_harness(harness_id)
+    harness = resolve_harness(harness_id, extra_dirs=base_runtime.harness_dirs)
     return TurnSnapshot(
         model=entry.id,
         runtime=runtime,
@@ -69,7 +77,7 @@ def resolve_turn(*, catalog: ModelCatalog, model_id: str | None,
                                 echo_reasoning=entry.echo_reasoning,
                                 context_window=entry.context_window,
                                 max_output=entry.max_output),
-        tools=_turn_tools(harness, runtime),
+        tools=_turn_tools(harness, runtime, plugins),
         stream=runtime.streaming,
         summarizer_factory=_summarizer_factory(runtime),
     )

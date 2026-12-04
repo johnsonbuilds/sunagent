@@ -63,6 +63,48 @@ class IsolationTests(unittest.TestCase):
             str(checkout_home)))
 
 
+class InstalledLayoutTests(unittest.TestCase):
+    """A wheel install must not write its state into the venv."""
+
+    INSTALLED = Path("/venv/lib/python3.12/site-packages")
+
+    def test_a_site_packages_root_falls_back_to_the_user_data_dir(self) -> None:
+        with patch.dict(os.environ, {"XDG_DATA_HOME": "/data"}, clear=False):
+            os.environ.pop("AGENT_RUNTIME_HOME", None)
+            with patch.object(storage, "_PROJECT_ROOT", self.INSTALLED):
+                home = storage.runtime_home()
+
+        self.assertEqual(home, Path("/data/sunagent"))
+
+    def test_the_user_data_dir_defaults_to_xdg(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGENT_RUNTIME_HOME", None)
+            os.environ.pop("XDG_DATA_HOME", None)
+            with patch.object(storage, "_PROJECT_ROOT", self.INSTALLED):
+                home = storage.runtime_home()
+
+        self.assertEqual(home, Path.home() / ".local" / "share" / "sunagent")
+
+    def test_the_env_var_still_wins_when_installed(self) -> None:
+        with patch.dict(os.environ, {"AGENT_RUNTIME_HOME": "/tmp/elsewhere"}):
+            with patch.object(storage, "_PROJECT_ROOT", self.INSTALLED):
+                self.assertEqual(storage.runtime_home(), Path("/tmp/elsewhere"))
+
+    def test_a_source_checkout_keeps_the_project_workspace(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGENT_RUNTIME_HOME", None)
+            home = storage.runtime_home()
+
+        self.assertEqual(home, storage._PROJECT_ROOT / "workspace")
+
+
+class PluginDirTests(unittest.TestCase):
+    def test_plugin_data_lives_under_the_runtime_home(self) -> None:
+        with patch.dict(os.environ, {"AGENT_RUNTIME_HOME": "/tmp/elsewhere"}):
+            self.assertEqual(storage.plugin_dir("browser"),
+                             Path("/tmp/elsewhere/plugins/browser"))
+
+
 if __name__ == "__main__":
     import sys as _sys
     from pathlib import Path as _Path

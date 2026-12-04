@@ -42,6 +42,19 @@ def error_text(error: Any) -> str:
     return str(error)
 
 
+def check_writable(workspace: Workspace, path: str) -> None:
+    """Fail fast when ``path`` is outside the workspace's writable root.
+
+    Editing tools call this before reading, so an external path reports
+    ``path escapes the workspace`` instead of the misleading ``cannot read
+    file``.  Backends without the capability (a remote sandbox that is
+    already contained) are a no-op.
+    """
+    check = getattr(workspace, "check_writable", None)
+    if check is not None:
+        check(path)
+
+
 # Shared search/index constants: owned here so both the tools layer and the
 # execution layer import from one place (harbor.py used to import from
 # tools.search, an execution -> tools dependency).
@@ -112,6 +125,10 @@ class Workspace(Protocol):
     the number of lines.  With the defaults the file is returned verbatim,
     which composing code (such as edit_file) relies on; paged reads join the
     selected lines and therefore drop a trailing newline.
+
+    A backend that can read outside its root exposes ``check_writable(path)``
+    so editing tools can reject such a path before reading it; see
+    :func:`check_writable`.
     """
 
     root: str | Path | None
@@ -168,3 +185,12 @@ def paginate_lines(text: str, offset: int, limit: int | None) -> dict[str, Any]:
     content = text if offset == 1 and len(selected) == total else "\n".join(selected)
     return {"content": content, "start_line": offset,
             "end_line": end, "total_lines": total, "truncated": end < total}
+
+
+__all__ = [
+    "DEFAULT_FIND_RESULTS", "DEFAULT_GREP_RESULTS", "MATCHES_PER_FILE",
+    "MAX_FILE_BYTES", "MAX_FIND_RESULTS", "MAX_GREP_RESULTS",
+    "MAX_OUTPUT_CHARS", "OUTPUTS_DIR", "PREVIEW_CHARS", "SCRIPTS_DIR",
+    "SKIP_DIRS", "ShellExecutor", "Workspace", "check_writable",
+    "error_text", "matches_path", "paginate_lines", "truncate_result",
+]

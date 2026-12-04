@@ -1,0 +1,132 @@
+"""Packaging smoke test: the wheel must be self-contained.
+
+A wheel install has no repository around it, so everything the runtime needs
+at run time has to be inside the package: the built-in harness manifests, the
+``agent`` entry point, and a runtime home that is not the venv.  This test
+builds the wheel once, inspects it, and runs the extracted copy in a
+subprocess with the current interpreter's dependencies — no network, no venv.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+
+REPO_ROOT = Path(__file__).parents[1]
+
+_BUILD: tempfile.TemporaryDirectory | None = None
+_WHEEL: Path | None = None
+
+
+def setUpModule() -> None:
+    global _BUILD, _WHEEL
+    if shutil.which("uv") is None:
+        raise unittest.SkipTest("uv is required to build a wheel")
+    _BUILD = tempfile.TemporaryDirectory()
+    subprocess.run(["uv", "build", "--wheel", "--out-dir", _BUILD.name],
+                   cwd=REPO_ROOT, check=True, capture_output=True, text=True)
+    wheels = sorted(Path(_BUILD.name).glob("*.whl"))
+    if not wheels:
+        raise AssertionError("uv build produced no wheel")
+    _WHEEL = wheels[-1]
+
+
+def tearDownModule() -> None:
+    if _BUILD is not None:
+        _BUILD.cleanup()
+
+
+def _names() -> list[str]:
+    assert _WHEEL is not None
+    return zipfile.ZipFile(_WHEEL).namelist()
+
+
+def _read(member_suffix: str) -> str:
+    assert _WHEEL is not None
+    archive = zipfile.ZipFile(_WHEEL)
+    member = next(name for name in archive.namelist()
+                  if name.endswith(member_suffix))
+    return archive.read(member).decode()
+
+
+class WheelContentsTests(unittest.TestCase):
+    def test_builtin_harnesses_are_packaged(self) -> None:
+        names = _names()
+        self.assertIn("agent_runtime/harnesses/general-v1.yaml", names)
+        self.assertIn("agent_runtime/harnesses/coding-v1.yaml", names)
+
+    def test_the_cli_module_is_packaged(self) -> None:
+        self.assertIn("agent_runtime/cli.py", _names())
+
+    def test_the_webui_package_is_packaged(self) -> None:
+        self.assertIn("webui/server.py", _names())
+
+    def test_the_frontend_sources_are_not_packaged(self) -> None:
+        # A wheel ships no Next.js sources and no build output, so a local
+        # build and a git-tag build produce the same wheel.
+        self.assertFalse([name for name in _names()
+                          if name.startswith("webui/frontend/")])
+
+    def test_the_agent_entry_point_targets_the_package(self) -> None:
+        self.assertIn("agent = agent_runtime.cli:main",
+                      _read(".dist-info/entry_points.txt"))
+
+    def test_no_private_plugin_is_a_dependency(self) -> None:
+        # The public package must not name a private plugin, not even as an
+        # optional dependency.
+        self.assertNotIn("Requires-Dist: sunagent-", _read(".dist-info/METADATA"))
+
+
+class InstalledLayoutTests(unittest.TestCase):
+    """Run the extracted wheel the way an installed package would run."""
+
+    def test_an_installed_copy_is_self_contained(self) -> None:
+        assert _WHEEL is not None
+        with tempfile.TemporaryDirectory() as root:
+            root_path = Path(root)
+            # A real install path: the "site-packages" component is what
+            # tells storage.runtime_home() it is not in a source checkout.
+            site = root_path / "venv" / "lib" / "python3.12" / "site-packages"
+            zipfile.ZipFile(_WHEEL).extractall(site)
+            data_home = root_path / "data"
+
+            env = {key: value for key, value in os.environ.items()
+                   if key not in {"AGENT_RUNTIME_HOME", "XDG_DATA_HOME",
+                                  "PYTHONPATH"}}
+            env["PYTHONPATH"] = str(site)
+            env["XDG_DATA_HOME"] = str(data_home)
+
+            script = (
+                "import json\n"
+                "from agent_runtime import storage\n"
+                "from agent_runtime.harness import list_harnesses\n"
+                "print(json.dumps({\n"
+                "    'home': str(storage.runtime_home()),\n"
+                "    'ids': [spec.id for spec in list_harnesses()],\n"
+                "}))\n"
+            )
+            completed = subprocess.run([sys.executable, "-c", script],
+                                       cwd=root_path, env=env, check=True,
+                                       capture_output=True, text=True)
+            report = json.loads(completed.stdout.strip().splitlines()[-1])
+
+            helped = subprocess.run(
+                [sys.executable, "-m", "agent_runtime.cli", "--help"],
+                cwd=root_path, env=env, capture_output=True, text=True)
+
+        self.assertEqual(report["home"], str(data_home / "sunagent"))
+        self.assertNotIn("site-packages", report["home"])
+        self.assertIn("general-v1", report["ids"])
+        self.assertEqual(helped.returncode, 0, helped.stderr)
+        self.assertIn("usage:", helped.stdout)
+        self.assertIn("--harness", helped.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

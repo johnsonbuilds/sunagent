@@ -126,6 +126,7 @@ def _runtime_snapshot(runtime: "RuntimeConfig | None", *,
         "memory_dir": runtime.memory_dir,
         "skills_dir": runtime.skills_dir,
         "harness": runtime.harness,
+        "allow_external_reads": runtime.allow_external_reads,
     }
 
 

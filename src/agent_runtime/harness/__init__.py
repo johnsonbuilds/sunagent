@@ -7,6 +7,7 @@ See :mod:`agent_runtime.harness.schema` for the genome itself and
 
 from .loader import (
     REPO_HARNESSES_DIR,
+    builtin_harnesses_dir,
     default_harness,
     from_dict,
     harnesses_dir,
@@ -67,6 +68,7 @@ __all__ = [
     "DEFAULT_SUMMARY_REASONING_EFFORT",
     "DEFAULT_SUMMARIZER_INPUT_CAP_CHARS", "DEFAULT_RETRIEVAL_EXEMPT_TOOLS",
     "default_harness", "feed_error_and_continue", "from_dict", "harnesses_dir",
+    "builtin_harnesses_dir",
     "list_harnesses", "load_harness", "load_named_harness",
     "manifest_candidates", "resolve_harness",
 ]

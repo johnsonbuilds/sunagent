@@ -109,13 +109,18 @@ class LocalWorkspace:
 
     The root defaults to ``RuntimeConfig.workspace_root`` (from the
     injected ``runtime``, else resolved here once) or the current working
-    directory.  Every path is resolved before use and must stay inside
-    the root, so ``../`` escapes and absolute paths pointing elsewhere
-    are rejected with ``ValueError``.
+    directory.  Writes must stay inside the root, so ``../`` escapes and
+    absolute paths pointing elsewhere are rejected with ``ValueError``.
+
+    Reads are allowed outside the root unless ``allow_external_reads`` is
+    off: plugin assets (``skills/``, ``references/``) are installed in
+    ``site-packages``, which is never inside the sandbox.  That is a
+    usability trade-off, not a security boundary — writes stay locked.
     """
 
     def __init__(self, root: str | Path | None = None,
-                 runtime: "RuntimeConfig | None" = None) -> None:
+                 runtime: "RuntimeConfig | None" = None,
+                 allow_external_reads: bool | None = None) -> None:
         if root is None:
             if runtime is None:
                 from agent_runtime.runtime_config import RuntimeConfig
@@ -126,14 +131,27 @@ class LocalWorkspace:
         else:
             base = Path(root).expanduser()
         self.root: Path = base.resolve()
+        if allow_external_reads is None:
+            allow_external_reads = (runtime.allow_external_reads
+                                    if runtime is not None else True)
+        self.allow_external_reads = allow_external_reads
 
-    def _resolve(self, path: str) -> Path:
+    def _resolve(self, path: str, *, write: bool = False) -> Path:
         candidate = Path(path)
         resolved = (candidate.resolve() if candidate.is_absolute()
                     else (self.root / candidate).resolve())
-        if not resolved.is_relative_to(self.root):
+        if (write or not self.allow_external_reads) and not resolved.is_relative_to(self.root):
             raise ValueError(f"path escapes the workspace: {path}")
         return resolved
+
+    def check_writable(self, path: str) -> None:
+        """Raise ``ValueError`` when ``path`` is outside the root.
+
+        Editing tools call this before reading, so an external path fails as
+        ``path escapes the workspace`` instead of the misleading ``cannot
+        read file``.
+        """
+        self._resolve(path, write=True)
 
     async def read_file(self, path: str, offset: int = 1,
                         limit: int | None = None) -> dict[str, Any]:
@@ -153,7 +171,7 @@ class LocalWorkspace:
         return {"path": display_path, **paginate_lines(text, offset, limit)}
 
     async def write_file(self, path: str, content: str) -> dict[str, Any]:
-        target = self._resolve(path)
+        target = self._resolve(path, write=True)
         return await asyncio.to_thread(self._write_file, path, target, content)
 
     def _write_file(self, display_path: str, target: Path,
