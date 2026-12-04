@@ -1,7 +1,20 @@
 # 插件化架构：公开 runtime + 私有插件（2026-12-03）
 
-状态：方案已认可，待实施。2026-12-03 评审后修订：新增 §5.4 / §8.6（读放开 + 写锁定 workspace）、
+状态：方案已认可，**步骤 1–4 已实施**（2026-12-03）。2026-12-03 评审后修订：新增 §5.4 / §8.6（读放开 + 写锁定 workspace）、
 §7.1（插件内 playbook 约束）、§12（P0/P1 待修项），并收紧 §5.1 / §6.2 / §8.4 / §8.5 的契约。
+
+> 实施记录（分支 `feat/plugin-seam`，off `main`）：
+> - 步骤 1：`fix/proxy-and-503`（cherry-pick `run.sh` 代理清理 + webui 503 错误信息），单独 PR。
+> - 步骤 2：`storage.runtime_home()` 双态；`harnesses/*.yaml` 进 wheel（hatch `force-include` →
+>   `agent_runtime/harnesses`，`builtin_harnesses_dir()` 读取）；`agent` 入口迁入 `agent_runtime/cli.py`
+>   （根目录 `run_agent.py` 保留为 shim）；webui 前端缺失时启动即提示；`tests/test_packaging.py` 打包 smoke。
+> - 步骤 3：`RuntimeConfig.allow_external_reads` + `LocalWorkspace._resolve(write=)` / `check_writable()`，
+>   `edit_file` / `apply_patch` 前置 fail-fast。
+> - 步骤 4：`agent_runtime/plugins.py`、`storage.plugin_dir()`、harness / skills 多目录、`resolve_runtime_config()`，
+>   `version = "3.5.0"`。
+> - 步骤 5–7（私有 repo `sunagent-browser`）不在本仓范围。
+> - 本文档原先只存在于 `feat/browser-tool`，已 cherry-pick 到本分支，以免该分支退役后丢失。
+
 范围：如何把 `feat/browser-tool` 的 browser 能力从公开 runtime 中拆出，做成可插拔的私有插件。
 本文只定架构与契约，不含具体代码实现。
 相关：`docs/social-automation-layering-plan.md`（browser 的 tool / skill / memory 分层）、
