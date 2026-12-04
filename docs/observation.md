@@ -18,7 +18,7 @@
 ## 2. 存储与写入责任
 
 ```
-runtime_home/                     # AGENT_RUNTIME_HOME，默认 workspace/
+$SUNAGENT_ROOT/state/             # SUNAGENT_ROOT，默认 ~/.sunagent（模型不可写）
 ├── traces/run-*.jsonl            # 权威：完整可回放，含 run.config / run.metrics
 ├── metrics/runs.jsonl            # 索引：一行一条 run.metrics
 ├── sessions/*.json               # 权威：会话（含完整对话与压缩快照）

@@ -120,6 +120,7 @@ def _runtime_snapshot(runtime: "RuntimeConfig | None", *,
         # cross-tool "amnesia" loop need exactly this bit.
         "reasoning_echo": reasoning_echo,
         "summary_model": runtime.summary_model,
+        "sunagent_root": runtime.sunagent_root,
         "workspace_root": runtime.workspace_root,
         "command_guard_mode": runtime.command_guard_mode,
         "memory_enabled": runtime.memory_enabled,

@@ -30,7 +30,6 @@ from agent_runtime.memory import (
     MAX_MEMORY_CHARS,
     MAX_MEMORY_ENTRIES,
     ENV_MEMORY,
-    ENV_MEMORY_DIR,
     memory_root,
     render_memory_block,
 )
@@ -55,23 +54,28 @@ def _plain_answer() -> dict:
     return {"content": "done", "tool_calls": [], "finish_reason": "stop"}
 
 
+ROOT_ENV = "SUNAGENT_ROOT"
+
+
+def _sandbox(tmp: str) -> Path:
+    """The default sandbox under this test's root: ``<root>/workspace``."""
+    return Path(tmp) / "workspace"
+
+
 def _workspace(tmp: str) -> LocalWorkspace:
-    return LocalWorkspace(root=Path(tmp))
-
-
-HOME_ENV = "AGENT_RUNTIME_HOME"
+    return LocalWorkspace(root=_sandbox(tmp))
 
 
 def _memory_env(tmp: str, **extra: str) -> dict[str, str]:
-    """Env that pins this test's memory directory to ``<tmp>/memory``.
+    """Env that pins this test's runtime root to ``tmp``.
 
-    Memory is anchored on the runtime home (``AGENT_RUNTIME_HOME``), not
-    on the sandbox, so every enabled test has to say where the home is --
-    otherwise the render would create ``workspace/memory/`` inside the
-    checkout.  ``tmp`` doubles as sandbox root, so the listing is spelled
-    ``memory/...``: memory sits directly under the root here.
+    Memory lives inside the sandbox (``<root>/workspace/memory``), so every
+    enabled test has to say where the root is -- otherwise the render would
+    create the directory inside the checkout.  ``tmp`` doubles as the root,
+    and the sandbox is its ``workspace/`` child, so the listing is spelled
+    ``memory/...``.
     """
-    env = {ENV_MEMORY: "1", HOME_ENV: tmp}
+    env = {ENV_MEMORY: "1", ROOT_ENV: tmp}
     env.update(extra)
     return env
 
@@ -99,14 +103,14 @@ class MemorySwitchTests(unittest.TestCase):
 
     def test_off_renders_empty_and_creates_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp) / "home"
-            with mock.patch.dict(environ, {HOME_ENV: str(home)}):
+            root = Path(tmp) / "root"
+            with mock.patch.dict(environ, {ROOT_ENV: str(root)}):
                 environ.pop(ENV_MEMORY, None)
                 view = render_memory_block(_workspace(tmp))
             self.assertEqual(view.block, "")
-            self.assertFalse((Path(tmp) / "memory").exists())
-            # A disabled run must not bootstrap the runtime home either.
-            self.assertFalse(home.exists())
+            self.assertFalse((_sandbox(tmp) / "memory").exists())
+            # A disabled run must not bootstrap the runtime root either.
+            self.assertFalse(root.exists())
 
     def test_none_workspace_is_a_wiring_error(self) -> None:
         with mock.patch.dict(environ, {}, clear=False):
@@ -137,13 +141,15 @@ class MemorySwitchTests(unittest.TestCase):
                 with self.assertLogs("agent_runtime.memory", level="WARNING"):
                     view = render_memory_block(workspace)
             self.assertEqual(view.block, "")
-            self.assertFalse((Path(tmp) / "memory").exists())
+            self.assertFalse((_sandbox(tmp) / "memory").exists())
 
     def test_filesystem_failure_degrades_to_empty_view(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             # A regular file where the memory directory should be: mkdir
             # must fail, and render must degrade instead of raising.
-            (Path(tmp) / "memory").write_text("in the way")
+            sandbox = _sandbox(tmp)
+            sandbox.mkdir(parents=True)
+            (sandbox / "memory").write_text("in the way")
             with mock.patch.dict(environ, _memory_env(tmp)):
                 view = render_memory_block(_workspace(tmp))
             self.assertEqual(view.block, "")
@@ -152,15 +158,15 @@ class MemorySwitchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             sandbox = Path(tmp) / "sandbox"
             sandbox.mkdir()
-            home = Path(tmp) / "home"
+            root = Path(tmp) / "root"
             with mock.patch.dict(environ, {ENV_MEMORY: "1",
-                                           HOME_ENV: str(home)}):
+                                           ROOT_ENV: str(root)}):
                 with self.assertLogs("agent_runtime.memory", level="WARNING"):
                     view = render_memory_block(_workspace(str(sandbox)))
             # The file tools would reject the paths, so rendering them
             # would only teach the agent paths it cannot open.
             self.assertEqual(view.block, "")
-            self.assertFalse(home.exists())
+            self.assertFalse(root.exists())
 
 
 class MemoryRenderTests(unittest.TestCase):
@@ -171,7 +177,7 @@ class MemoryRenderTests(unittest.TestCase):
     def test_empty_memory_creates_directory_and_notes_it(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             view = self._render(tmp)
-            self.assertTrue((Path(tmp) / "memory").is_dir())
+            self.assertTrue((_sandbox(tmp) / "memory").is_dir())
             self.assertIn(_convention(), view.block)
             self.assertIn("nothing recorded", view.block)
             self.assertEqual(view.files, 0)
@@ -180,7 +186,7 @@ class MemoryRenderTests(unittest.TestCase):
 
     def test_flat_listing_with_paths_and_sizes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "memory"
+            root = _sandbox(tmp) / "memory"
             (root / "people").mkdir(parents=True)
             (root / "decisions.md").write_text("x" * 100)
             (root / "people" / "johnson.md").write_text("y" * 40)
@@ -194,7 +200,7 @@ class MemoryRenderTests(unittest.TestCase):
 
     def test_hidden_entries_are_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "memory"
+            root = _sandbox(tmp) / "memory"
             (root / ".hidden").mkdir(parents=True)
             (root / ".DS_Store").write_text("junk")
             (root / ".hidden" / "secret.md").write_text("nope")
@@ -206,13 +212,13 @@ class MemoryRenderTests(unittest.TestCase):
 
     def test_symlinks_are_skipped(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "memory"
-            root.mkdir()
+            root = _sandbox(tmp) / "memory"
+            root.mkdir(parents=True)
             (root / "real.md").write_text("yes")
-            (Path(tmp) / "outside.md").write_text("outside")
+            (root.parent / "outside.md").write_text("outside")
             try:
-                (root / "link.md").symlink_to(Path(tmp) / "outside.md")
-                (root / "dirlink").symlink_to(Path(tmp))
+                (root / "link.md").symlink_to(root.parent / "outside.md")
+                (root / "dirlink").symlink_to(root.parent)
             except OSError:
                 self.skipTest("symlinks not supported on this platform")
             view = self._render(tmp)
@@ -223,8 +229,8 @@ class MemoryRenderTests(unittest.TestCase):
 
     def test_listing_is_deterministically_sorted(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "memory"
-            root.mkdir()
+            root = _sandbox(tmp) / "memory"
+            root.mkdir(parents=True)
             for name in ("zeta.md", "alpha", "mid.md"):
                 target = root / name
                 if name == "alpha":
@@ -239,8 +245,8 @@ class MemoryRenderTests(unittest.TestCase):
 
     def test_tree_hash_tracks_content_changes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "memory"
-            root.mkdir()
+            root = _sandbox(tmp) / "memory"
+            root.mkdir(parents=True)
             (root / "a.md").write_text("one")
             before = self._render(tmp)
             (root / "b.md").write_text("two")
@@ -260,8 +266,8 @@ class MemoryRenderTests(unittest.TestCase):
 
     def test_entry_cap_truncates_with_marker(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "memory"
-            root.mkdir()
+            root = _sandbox(tmp) / "memory"
+            root.mkdir(parents=True)
             for index in range(5):
                 (root / f"f{index}.md").write_text("x")
             with mock.patch.object(memory_module, "MAX_MEMORY_ENTRIES", 2):
@@ -273,8 +279,8 @@ class MemoryRenderTests(unittest.TestCase):
     def test_char_cap_truncates_with_marker(self) -> None:
         self.assertGreater(MAX_MEMORY_ENTRIES, 0)
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "memory"
-            root.mkdir()
+            root = _sandbox(tmp) / "memory"
+            root.mkdir(parents=True)
             # Enough long-named files that rendered lines exceed the
             # char cap long before the entry cap.
             count = MAX_MEMORY_CHARS // 40 + 10
@@ -290,8 +296,8 @@ class MemoryRenderTests(unittest.TestCase):
 
     def test_trace_meta_shape(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "memory"
-            root.mkdir()
+            root = _sandbox(tmp) / "memory"
+            root.mkdir(parents=True)
             (root / "a.md").write_text("hello")
             view = self._render(tmp)
         self.assertEqual(view.trace_meta(), {
@@ -300,65 +306,71 @@ class MemoryRenderTests(unittest.TestCase):
 
 
 class MemoryLocationTests(unittest.IsolatedAsyncioTestCase):
-    """Memory is runtime state; the paths it shows are sandbox-relative."""
+    """Memory lives inside the sandbox; the paths it shows are relative to it."""
 
-    def test_runtime_home_anchors_memory_not_the_sandbox(self) -> None:
+    def test_memory_is_inside_the_sandbox_not_beside_it(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            home = repo / "workspace"
-            (home / "memory").mkdir(parents=True)
-            (home / "memory" / "facts.md").write_text("x" * 12)
-            with mock.patch.dict(environ, {ENV_MEMORY: "1",
-                                           HOME_ENV: str(home)}):
-                self.assertEqual(memory_root(), home / "memory")
-                view = render_memory_block(_workspace(str(repo)))
-            # Memory is under the home, not next to it under the sandbox...
-            self.assertTrue((home / "memory" / "facts.md").is_file())
-            self.assertFalse((repo / "memory").exists())
+            sandbox = _sandbox(tmp)
+            (sandbox / "memory").mkdir(parents=True)
+            (sandbox / "memory" / "facts.md").write_text("x" * 12)
+            with mock.patch.dict(environ, {ENV_MEMORY: "1", ROOT_ENV: tmp}):
+                self.assertEqual(memory_root(), sandbox / "memory")
+                view = render_memory_block(LocalWorkspace(root=sandbox))
+            # Memory is the model's own files, so it sits under the sandbox...
+            self.assertTrue((sandbox / "memory" / "facts.md").is_file())
+            self.assertFalse((Path(tmp) / "state" / "memory").exists())
             # ...and the listing says so, spelled from the sandbox root.
-            self.assertIn("`workspace/memory/`", view.block)
-            self.assertIn("Current contents of workspace/memory/:", view.block)
-            self.assertIn("  workspace/memory/facts.md (12 B)", view.block)
+            self.assertIn("`memory/`", view.block)
+            self.assertIn("Current contents of memory/:", view.block)
+            self.assertIn("  memory/facts.md (12 B)", view.block)
 
     async def test_listed_paths_resolve_through_the_file_tools(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            home = repo / "workspace"
-            (home / "memory").mkdir(parents=True)
-            (home / "memory" / "facts.md").write_text("sunagent author: johnson")
-            workspace = _workspace(str(repo))
-            with mock.patch.dict(environ, {ENV_MEMORY: "1",
-                                           HOME_ENV: str(home)}):
+            sandbox = _sandbox(tmp)
+            (sandbox / "memory").mkdir(parents=True)
+            (sandbox / "memory" / "facts.md").write_text("sunagent author: johnson")
+            workspace = LocalWorkspace(root=sandbox)
+            with mock.patch.dict(environ, {ENV_MEMORY: "1", ROOT_ENV: tmp}):
                 view = render_memory_block(workspace)
                 listed = [line.split(" (")[0].strip() for line in
                           view.block.splitlines()
-                          if line.startswith("  workspace/")]
-                self.assertEqual(listed, ["workspace/memory/facts.md"])
+                          if line.startswith("  memory/")]
+                self.assertEqual(listed, ["memory/facts.md"])
                 self.assertIn("johnson",
                               (await workspace.read_file(listed[0]))["content"])
-                await workspace.write_file("workspace/memory/new.md", "hi")
-            self.assertEqual((home / "memory" / "new.md").read_text(), "hi")
+                await workspace.write_file("memory/new.md", "hi")
+            self.assertEqual((sandbox / "memory" / "new.md").read_text(), "hi")
 
     def test_memory_dir_override_wins(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            repo = Path(tmp)
-            notes = repo / "notes"
-            with mock.patch.dict(environ, _memory_env(tmp,
-                                                      **{ENV_MEMORY_DIR: str(notes)})):
-                self.assertEqual(memory_root(), notes)
-                view = render_memory_block(_workspace(str(repo)))
+            sandbox = _sandbox(tmp)
+            sandbox.mkdir(parents=True)
+            notes = sandbox / "notes"
+            with mock.patch.dict(environ, {ENV_MEMORY: "1", ROOT_ENV: tmp}):
+                self.assertEqual(memory_root(notes), notes)
+                view = render_memory_block(LocalWorkspace(root=sandbox),
+                                           memory_dir=notes)
             self.assertTrue(notes.is_dir())
-            self.assertFalse((notes.parent / "memory").exists())
+            self.assertFalse((sandbox / "memory").exists())
             self.assertIn("`notes/`", view.block)
 
     def test_default_layout_under_the_user_root(self) -> None:
-        # The shipped default: home = ~/.sunagent/home, independent of the
+        # The shipped default: <root>/workspace/memory, independent of the
         # repository and of the venv.
         with mock.patch.dict(environ, {ENV_MEMORY: "1"}, clear=False):
-            environ.pop(HOME_ENV, None)
-            environ.pop(ENV_MEMORY_DIR, None)
+            environ.pop(ROOT_ENV, None)
             self.assertEqual(memory_root(),
-                             Path.home() / ".sunagent" / "home" / "memory")
+                             Path.home() / ".sunagent" / "workspace" / "memory")
+
+    def test_the_config_records_the_same_memory_dir(self) -> None:
+        # ``run.config`` keeps the resolved path, so a run stays reproducible.
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(environ, {ROOT_ENV: tmp}):
+                config = RuntimeConfig.from_env()
+                self.assertEqual(config.memory_dir, str(memory_root()))
+                self.assertEqual(config.workspace_root,
+                                 str(_sandbox(tmp)))
+                self.assertEqual(config.sunagent_root, tmp)
 
 
 class MemoryLoopIntegrationTests(unittest.IsolatedAsyncioTestCase):
@@ -366,8 +378,8 @@ class MemoryLoopIntegrationTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_on_injects_block_and_traces_recall(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
-            memory_root = Path(tmp) / "memory"
-            memory_root.mkdir()
+            memory_root = _sandbox(tmp) / "memory"
+            memory_root.mkdir(parents=True)
             (memory_root / "facts.md").write_text("sunagent author: johnson")
             llm = FakeLLM([_plain_answer()])
             tools = ToolRegistry([], workspace=_workspace(tmp))
@@ -402,7 +414,7 @@ class MemoryLoopIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse([event for event in trace.events
                               if event.event_type == "memory.recall"])
             # A disabled run must not even bootstrap the directory.
-            self.assertFalse((Path(tmp) / "memory").exists())
+            self.assertFalse((_sandbox(tmp) / "memory").exists())
 
     async def test_second_turn_does_not_reinject(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -436,7 +448,7 @@ if __name__ == "__main__":
     _sys.path.insert(0, str(next(parent for parent in
                                  _Path(__file__).resolve().parents
                                  if (parent / "conftest.py").is_file())))
-    from _direct_run import isolate_runtime_home
+    from _direct_run import isolate_runtime_root
 
-    isolate_runtime_home()
+    isolate_runtime_root()
     unittest.main()

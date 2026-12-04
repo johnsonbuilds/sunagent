@@ -130,10 +130,10 @@
 | env | 位置 | 读取时机 |
 |---|---|---|
 | `AGENT_RUNTIME_PYTHON` | `tools/code.py:25` | 每次执行工具 |
-| `AGENT_RUNTIME_HOME` | `storage.py:43` | 每次取路径 |
+| `SUNAGENT_ROOT`（旧 `AGENT_RUNTIME_HOME`） | `storage.py` | 每次取路径（3.6.0 起收敛为单一根，`state/` / `workspace/` 均为派生值） |
 | `AGENT_RUNTIME_MODEL_CATALOG` | `model_catalog.py:109` | 启动期一次 |
 
-其中 `PYTHON` / `HOME` 与 `skills_dir` 同族（深层 per-call env 读），应纳入下一单排查范围；`MODEL_CATALOG` 见 §4.7。
+其中 `PYTHON` / `SUNAGENT_ROOT` 与 `skills_dir` 同族（深层 per-call env 读），应纳入下一单排查范围；`MODEL_CATALOG` 见 §4.7。
 
 > `AGENT_RUNTIME_REASONING_ECHO` 已删除：是否回放 reasoning 是模型/端点能力，不是部署条件。现在由 `ModelEntry.echo_reasoning` 显式钉住，缺省走 `reasoning_echo.derives_echo_reasoning()` 的纯函数家族默认；没有 runtime/env 第二来源。
 
@@ -183,7 +183,7 @@ RuntimeConfig.skills_dir（默认 ./skills，可被环境覆盖）
 
 ### 4.9 修订后的下一单顺序
 
-1. ✅ `RuntimeConfig.skills_dir` 落地（默认 `./skills`，单一真相源，无回退）；`AGENT_RUNTIME_PYTHON` / `AGENT_RUNTIME_HOME` 本次未动（见 §4.10）。
+1. ✅ `RuntimeConfig.skills_dir` 落地（默认 `./skills`，单一真相源，无回退）；`AGENT_RUNTIME_PYTHON` / 存储根路径（今为 `SUNAGENT_ROOT`）本次未动（见 §4.10）。
 2. evaluation 增加 runtime fingerprint（避免 runtime 变化被误归因给 harness）。
 3. ✅ turn 组装层去平铺 + 测试迁移清单（见 §4.11）；`max_iterations` 覆盖参数已删除（见 §4.12）。
 4. （更晚，可选）`tool_error_max_retries` 改名、summarizer 重试基因化。
@@ -194,7 +194,7 @@ RuntimeConfig.skills_dir（默认 ./skills，可被环境覆盖）
 - `create_agent_turn` 不再接受 `skills_dir` 参数，直接取 `runtime.skills_dir`，再交给 `TurnCollaborators` → `open_turn`。
 - `default_skills_dir()` 只返回 `./skills`；`resolve_skills()` 删除了不再使用的 `harness` 参数。
 - `run.config` 的 runtime snapshot 与 `ENV_WHITELIST` 均加入 `skills_dir` / `AGENT_RUNTIME_SKILLS_DIR`，保证可复现。
-- **未纳入本单**：`AGENT_RUNTIME_PYTHON`（只在 `execute_code` 的 Python 解释器选择处使用，`LANGUAGE_SPECS` 是模块级表，收口需把解释器参数穿过 tool spec）与 `AGENT_RUNTIME_HOME`（存储根路径，按调用解析以便测试改环境）。二者留作独立小重构。
+- **未纳入本单**：`AGENT_RUNTIME_PYTHON`（只在 `execute_code` 的 Python 解释器选择处使用，`LANGUAGE_SPECS` 是模块级表，收口需把解释器参数穿过 tool spec）与存储根路径（现为 `SUNAGENT_ROOT`，按调用解析以便测试改环境）。二者留作独立小重构。
 
 ### 4.11 turn 组装层去平铺（已实施，2026-11-26）
 

@@ -683,7 +683,7 @@ if __name__ == "__main__":
     _sys.path.insert(0, str(next(parent for parent in
                                  _Path(__file__).resolve().parents
                                  if (parent / "conftest.py").is_file())))
-    from _direct_run import isolate_runtime_home
+    from _direct_run import isolate_runtime_root
 
-    isolate_runtime_home()
+    isolate_runtime_root()
     unittest.main()

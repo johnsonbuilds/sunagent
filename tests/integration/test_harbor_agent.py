@@ -75,12 +75,13 @@ class FakeLLM:
 
 class HarborAgentSmokeTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self) -> None:
-        # The developer's .env may configure a workspace; these tests assert
-        # on the unconfigured default, so pin it explicitly.  An empty value
-        # reads as "unset", and load_dotenv(override=False) leaves it alone.
+        # The developer's .env may point the runtime root anywhere; these
+        # tests assert on the unconfigured default, so pin it explicitly.
         from unittest.mock import patch
 
-        self._env = patch.dict(environ, {"AGENT_RUNTIME_WORKSPACE": ""})
+        self._root = TemporaryDirectory()
+        self.addCleanup(self._root.cleanup)
+        self._env = patch.dict(environ, {"SUNAGENT_ROOT": self._root.name})
         self._env.start()
         self.addCleanup(self._env.stop)
 
@@ -160,7 +161,7 @@ if __name__ == "__main__":
     _sys.path.insert(0, str(next(parent for parent in
                                  _Path(__file__).resolve().parents
                                  if (parent / "conftest.py").is_file())))
-    from _direct_run import isolate_runtime_home
+    from _direct_run import isolate_runtime_root
 
-    isolate_runtime_home()
+    isolate_runtime_root()
     unittest.main()

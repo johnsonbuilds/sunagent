@@ -18,7 +18,7 @@
 - `/files` 页面顶部两个 tab：**文件**、**未提交变更**。
 - 文件 tab：首屏只列工作区根目录一层；点目录才请求下一级；点文件在右侧预览文本。
 - 变更 tab：树形展示未提交文件，按目录分组，**目录默认折叠**；点文件查看 unified diff。
-- 与 agent 的文件工具看到同一个根：`AGENT_RUNTIME_WORKSPACE`（未配置则 `cwd`）。
+- 与 agent 的文件工具看到同一个根：`storage.workspace_dir()`，即 `<SUNAGENT_ROOT>/workspace`。
 - 保持现有架构：Next.js 静态导出 + FastAPI 托管 + Basic Auth，v1 前后端都不新增依赖
   （v1.1 的语法高亮会引入一个前端依赖，见第 12 节）。
 - v1 **纯只读**：只读文件系统 + 只读 git 命令。
@@ -27,7 +27,7 @@
 
 | 决策 | 结论 | 理由 |
 |---|---|---|
-| 浏览根 | `AGENT_RUNTIME_WORKSPACE`，未配置则 `cwd` | 与 `LocalWorkspace` / 文件工具完全一致，页面看到的就是 agent 能改的 |
+| 浏览根 | `<SUNAGENT_ROOT>/workspace`（`storage.workspace_dir()`） | 与 `LocalWorkspace` / 文件工具完全一致，页面看到的就是 agent 能改的 |
 | 读能力 | 只读，直读文件系统 | 不需要经过 agent 工具层；写操作涉及 index 锁、并发、审计，单独一期 |
 | 文件树加载 | 懒加载，一次一层 | 仓库外还有 `jobs/`（21G）、`workspace/`（202M）等目录，全量扫描不可接受 |
 | 变更展示 | 目录树，默认折叠 | 用户指定的交互；带「全部展开 / 折叠」补偿深路径 |
@@ -82,7 +82,7 @@ FastAPI (webui/server.py)
        ├─ 读文件（大小 / 二进制 / 截断 / 敏感文件）
        └─ git 子进程（status --porcelain=v2 / diff / numstat）
 
-浏览根 = AGENT_RUNTIME_WORKSPACE 或 cwd
+浏览根 = storage.workspace_dir()（<SUNAGENT_ROOT>/workspace）
 ```
 
 ## 5. 后端设计
@@ -92,10 +92,10 @@ FastAPI (webui/server.py)
 ```python
 class WorkspaceBrowser:
     def __init__(self, root: Path | str | None = None) -> None:
-        """root 显式传入时固定（测试用），否则每次请求从 env/cwd 解析。"""
+        """root 显式传入时固定（测试用），否则每次请求从 env 解析。"""
 
     @property
-    def root(self) -> Path: ...            # AGENT_RUNTIME_WORKSPACE 或 cwd，resolve 后
+    def root(self) -> Path: ...            # storage.workspace_dir()，resolve 后
     @property
     def repo_root(self) -> Path | None:    # git rev-parse --show-toplevel；非 git 返回 None
     def list_dir(self, path: str, include_ignored: bool = False) -> dict: ...
@@ -117,8 +117,9 @@ class WorkspaceBrowser:
 
 ### 5.2 根目录与路径
 
-- `root`：`AGENT_RUNTIME_WORKSPACE` 优先，否则 `Path.cwd()`；`expanduser().resolve()`。
-  显式传入的 `root`（测试）优先于环境变量。**每次请求现读**，改 env 不需要重启。
+- `root`：`storage.workspace_dir()`（`<SUNAGENT_ROOT>/workspace`，默认 `~/.sunagent/workspace`）；
+  `expanduser().resolve()`。
+  显式传入的 `root`（测试）优先。**每次请求现读**，改 `SUNAGENT_ROOT` 不需要重启。
 - API 路径统一为 **posix 相对路径**，`""` 表示根；URL 编码交给前端 `encodeURIComponent`。
 - `repo_root`：`git rev-parse --show-toplevel`。workspace 是仓库子目录时也必须工作：
   git 命令统一在仓库根运行（`status` 的 porcelain 输出锚定仓库根，且它没有

@@ -90,15 +90,12 @@ class InstalledLayoutTests(unittest.TestCase):
         assert _WHEEL is not None
         with tempfile.TemporaryDirectory() as root:
             root_path = Path(root)
-            # A real install path: the "site-packages" component is what
-            # tells storage.runtime_home() it is not in a source checkout.
             site = root_path / "venv" / "lib" / "python3.12" / "site-packages"
             zipfile.ZipFile(_WHEEL).extractall(site)
             fake_home = root_path / "home"
 
             env = {key: value for key, value in os.environ.items()
-                   if key not in {"AGENT_RUNTIME_HOME", "AGENT_RUNTIME_WORKSPACE",
-                                  "PYTHONPATH"}}
+                   if key not in {"SUNAGENT_ROOT", "PYTHONPATH"}}
             env["PYTHONPATH"] = str(site)
             env["HOME"] = str(fake_home)
 
@@ -107,7 +104,9 @@ class InstalledLayoutTests(unittest.TestCase):
                 "from agent_runtime import storage\n"
                 "from agent_runtime.harness import list_harnesses\n"
                 "print(json.dumps({\n"
-                "    'home': str(storage.runtime_home()),\n"
+                "    'root': str(storage.sunagent_root()),\n"
+                "    'state': str(storage.state_dir()),\n"
+                "    'workspace': str(storage.workspace_dir()),\n"
                 "    'ids': [spec.id for spec in list_harnesses()],\n"
                 "}))\n"
             )
@@ -116,12 +115,26 @@ class InstalledLayoutTests(unittest.TestCase):
                                        capture_output=True, text=True)
             report = json.loads(completed.stdout.strip().splitlines()[-1])
 
+            pinned_env = dict(env)
+            pinned_env["SUNAGENT_ROOT"] = str(root_path / "pinned")
+            pinned = subprocess.run([sys.executable, "-c", script],
+                                    cwd=root_path, env=pinned_env, check=True,
+                                    capture_output=True, text=True)
+            pinned_report = json.loads(pinned.stdout.strip().splitlines()[-1])
+
             helped = subprocess.run(
                 [sys.executable, "-m", "agent_runtime.cli", "--help"],
                 cwd=root_path, env=env, capture_output=True, text=True)
 
-        self.assertEqual(report["home"], str(fake_home / ".sunagent" / "home"))
-        self.assertNotIn("site-packages", report["home"])
+        self.assertEqual(report["root"], str(fake_home / ".sunagent"))
+        self.assertNotIn("site-packages", report["root"])
+        self.assertEqual(report["state"], str(fake_home / ".sunagent" / "state"))
+        self.assertEqual(report["workspace"],
+                         str(fake_home / ".sunagent" / "workspace"))
+        # ``SUNAGENT_ROOT`` moves the whole tree, in an installed copy too.
+        self.assertEqual(pinned_report["root"], str(root_path / "pinned"))
+        self.assertEqual(pinned_report["state"],
+                         str(root_path / "pinned" / "state"))
         self.assertIn("general-v1", report["ids"])
         self.assertEqual(helped.returncode, 0, helped.stderr)
         self.assertIn("usage:", helped.stdout)

@@ -377,16 +377,17 @@ class ObservationApiTests(unittest.TestCase):
         self.addCleanup(self._root.cleanup)
         self.root = Path(self._root.name)
         self.env = patch.dict("os.environ",
-                              {"AGENT_RUNTIME_HOME": str(self.root)})
+                              {"SUNAGENT_ROOT": str(self.root)})
         self.env.start()
         self.addCleanup(self.env.stop)
-        self.sessions = SessionStore(self.root / "sessions")
-        self.board = BoardStore(self.root)
+        self.state = self.root / "state"
+        self.sessions = SessionStore(self.state / "sessions")
+        self.board = BoardStore(self.state)
         self.board.load()
         append_run_metrics(_record("run-a", tool_calls=2, tool_errors=1),
-                           self.root / "metrics" / "runs.jsonl")
+                           self.state / "metrics" / "runs.jsonl")
         append_run_metrics(_record("run-b", session_id="sess-b"),
-                           self.root / "metrics" / "runs.jsonl")
+                           self.state / "metrics" / "runs.jsonl")
         self._app_ctx = patch.object(server, "credentials_from_env",
                                      return_value=None)
         self._app_ctx.start()
@@ -419,7 +420,8 @@ class ObservationApiTests(unittest.TestCase):
             self.assertEqual(response.status_code, 400, query)
 
     def test_refresh_endpoint_rebuilds_the_index(self):
-        append_run_metrics(_record("run-c"), self.root / "metrics" / "runs.jsonl")
+        append_run_metrics(_record("run-c"),
+                           self.state / "metrics" / "runs.jsonl")
         payload = self.client.post("/api/observation/refresh").json()
         self.assertGreaterEqual(payload["runs"], 3)
 
@@ -428,11 +430,11 @@ if __name__ == "__main__":
     import sys as _sys
     from pathlib import Path as _Path
 
-    # A direct run skips ``conftest.py``: isolate the runtime home here too.
+    # A direct run skips ``conftest.py``: isolate the runtime root here too.
     _sys.path.insert(0, str(next(parent for parent in
                                  _Path(__file__).resolve().parents
                                  if (parent / "conftest.py").is_file())))
-    from _direct_run import isolate_runtime_home
+    from _direct_run import isolate_runtime_root
 
-    isolate_runtime_home()
+    isolate_runtime_root()
     unittest.main()

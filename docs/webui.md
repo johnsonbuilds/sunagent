@@ -72,10 +72,12 @@ A session owns two things:
   turns.
 
 Both are persisted as one JSON document per session under
-`workspace/sessions/` (override with `AGENT_RUNTIME_WEBUI_SESSIONS_DIR`).
+`state/sessions/` — i.e. `<SUNAGENT_ROOT>/state/sessions`, override with
+`AGENT_RUNTIME_WEBUI_SESSIONS_DIR` — relative to `SUNAGENT_ROOT`
+(`~/.sunagent` by default).
 The runtime trace of each turn is written next to it, under
-`workspace/traces/<run_id>.jsonl`. The task board is a separate single
-document at `workspace/board.json` (see section 5).
+`state/traces/<run_id>.jsonl`. The task board is a separate single
+document at `state/board.json` (see section 5).
 
 A session that never received a message is never written to disk and
 never listed: the browser keeps it in memory (there has to be
@@ -188,7 +190,7 @@ resumes where it left off instead of starting from a blank transcript.
 ### Workspace browsing
 
 `/files` is read-only. Its API browses the same root the agent uses
-(`AGENT_RUNTIME_WORKSPACE`, otherwise the server's working directory):
+(`storage.workspace_dir()`, i.e. `<SUNAGENT_ROOT>/workspace`):
 
 * **Tree** requests are one level at a time; the browser never scans
   recursively. Entries report `type`, `size`, `mtime`, `ignored` and
@@ -332,8 +334,8 @@ execution queue position derived from priority.
 
 ### Storage
 
-The board is one JSON document at `workspace/board.json` (under
-`AGENT_RUNTIME_HOME`). Mutations return the complete normalized snapshot —
+The board is one JSON document at `state/board.json` (under
+`SUNAGENT_ROOT`, never inside the agent sandbox). Mutations return the complete normalized snapshot —
 columns renumbered from zero — and the browser replaces its state with it.
 The polled snapshot carries only `comment_count` and `run_count`; the full
 comment and run history is loaded on demand from the task detail endpoint.
@@ -390,8 +392,8 @@ front end, not a prerequisite. The two share the same `.env`
 | `AGENT_RUNTIME_WEBUI_HOST` | `127.0.0.1` | interface to bind |
 | `AGENT_RUNTIME_WEBUI_PORT` | `8000` | port to bind |
 | `AGENT_RUNTIME_WEBUI_REASONING` | `1` | set to `0` to hide thinking blocks |
-| `AGENT_RUNTIME_WEBUI_SESSIONS_DIR` | `workspace/sessions` | where sessions are stored |
-| `AGENT_RUNTIME_HOME` | `workspace` | the root of all runtime state (sessions, traces, summaries, board) |
+| `AGENT_RUNTIME_WEBUI_SESSIONS_DIR` | `state/sessions` | where sessions are stored |
+| `SUNAGENT_ROOT` | `~/.sunagent` | the runtime root: `workspace/` (sandbox) + `state/` (sessions, traces, board) |
 | `AGENT_RUNTIME_WEBUI_AUTH_USER` | *(unset)* | the user name; setting it turns authentication on |
 | `AGENT_RUNTIME_WEBUI_AUTH_PASSWORD` | *(unset)* | the password that goes with the user name |
 

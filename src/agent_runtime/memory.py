@@ -6,12 +6,17 @@ session start (injection point A, same channel as the skills block): a short
 convention paragraph plus a flat listing of the memory directory.  File
 contents are never read.
 
-The directory lives under the runtime home (``workspace/memory/`` by default),
-not in the sandbox, so memory survives a change of sandbox;
-``RuntimeConfig.memory_dir`` overrides it.  The listing is spelled
-sandbox-relative because the file tools resolve paths there and refuse
-anything that escapes, so a memory directory outside the sandbox is reported
-at warning level and skipped rather than rendered as unusable paths.
+The directory lives inside the agent sandbox (``<workspace>/memory/``), because
+that is the one root the write lock allows: memory the model cannot write is
+useless.  The sandbox itself is ``<SUNAGENT_ROOT>/workspace``, a stable default
+rather than an arbitrary mounted directory, so a durable location needs no
+escape hatch.  ``RuntimeConfig.memory_dir`` (and the ``memory_dir=`` argument
+below) still overrides the directory for a test or an explicit deployment.
+
+The listing is spelled sandbox-relative because the file tools resolve paths
+there and refuse anything that escapes, so an override pointing outside the
+sandbox is reported at warning level and skipped rather than rendered as
+unusable paths.
 
 The agent reads and updates memory with the ordinary file tools; the harness
 never parses its content.  The convention text lives in code (not harness
@@ -35,10 +40,7 @@ logger = logging.getLogger(__name__)
 #: Environment switch; off unless explicitly enabled.
 ENV_MEMORY = "AGENT_RUNTIME_MEMORY"
 
-#: Overrides the memory directory itself (absolute, or relative to cwd).
-ENV_MEMORY_DIR = "AGENT_RUNTIME_MEMORY_DIR"
-
-#: Directory under the runtime home where memory lives.
+#: Directory under the sandbox root where memory lives.
 MEMORY_DIR = "memory"
 
 #: Cap on listed entries, mirroring the skills-block budgets.
@@ -54,8 +56,8 @@ TRUNCATION_MARKER = "… {remaining} more entries not shown"
 MEMORY_CONVENTION = """\
 ## Persistent memory
 
-You have persistent, cross-session memory in `{location}` (relative to
-the sandbox root; write there with paths like `{location}notes.md`).
+You have persistent, cross-session memory in `{location}` (inside the
+sandbox root; write there with paths like `{location}notes.md`).
 Its organization is entirely up to you: create files and folders,
 name them, and format their contents however serves you best.
 
@@ -93,18 +95,14 @@ class MemoryView:
 def memory_root(memory_dir: str | Path | None = None) -> Path:
     """The absolute directory that holds persistent memory.
 
-    Anchored on :func:`agent_runtime.storage.runtime_home`, not on the agent's
-    sandbox, so memory counts as durable run state.  A relative override
-    resolves against the process working directory, like ``AGENT_RUNTIME_HOME``.
+    ``<SUNAGENT_ROOT>/workspace/memory`` by default — anchored on the agent's
+    sandbox root, which is where the file tools' write lock lives.  A relative
+    override resolves against the process working directory.
     """
     raw = (str(memory_dir).strip() if memory_dir is not None else "")
-    if not raw:
-        from agent_runtime.runtime_config import RuntimeConfig
-
-        raw = RuntimeConfig.from_env().memory_dir or ""
     if raw:
         return Path(raw).expanduser().resolve()
-    return storage.runtime_home() / MEMORY_DIR
+    return storage.workspace_dir() / MEMORY_DIR
 
 
 def _convention(location: str) -> str:
@@ -117,7 +115,9 @@ def _display_prefix(memory_dir: Path, workspace_root: Path) -> str | None:
 
     File tools resolve relative paths against the sandbox root and reject
     anything that escapes it, so the listing needs a sandbox-relative prefix.
-    ``None`` means the agent could not open those files at all.
+    The default layout puts memory straight inside the sandbox, so the prefix
+    is ``memory/``; an override may still point outside it, and ``None`` means
+    the agent could not open those files at all.
     """
     try:
         rel = memory_dir.resolve().relative_to(workspace_root.resolve())
@@ -246,8 +246,8 @@ def render_memory_block(workspace: Workspace, *,
         logger.warning(
             "memory.outside_sandbox: memory directory %s is outside the "
             "sandbox root %s, so file tools cannot reach it; persistent "
-            "memory is skipped (point AGENT_RUNTIME_MEMORY_DIR inside the "
-            "sandbox, or widen AGENT_RUNTIME_WORKSPACE)", memory_dir_path, root)
+            "memory is skipped (point memory_dir at a directory inside the "
+            "sandbox, which is SUNAGENT_ROOT/workspace)", memory_dir_path, root)
         return MemoryView()
     try:
         memory_dir_path.mkdir(parents=True, exist_ok=True)
@@ -268,7 +268,7 @@ def render_memory_block(workspace: Workspace, *,
 
 
 __all__ = [
-    "ENV_MEMORY", "ENV_MEMORY_DIR", "MEMORY_DIR",
+    "ENV_MEMORY", "MEMORY_DIR",
     "MAX_MEMORY_ENTRIES", "MAX_MEMORY_CHARS",
     "MEMORY_CONVENTION", "TRUNCATION_MARKER",
     "MemoryView", "memory_root", "render_memory_block",

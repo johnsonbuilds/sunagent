@@ -98,18 +98,17 @@ class HarborWorkspace:
     are normalized and must stay inside it; symlinks cannot be resolved
     remotely, so containment is purely lexical.
 
+    Unlike :class:`LocalWorkspace`, the default root is not
+    ``RuntimeConfig.workspace_root``: that path belongs to the host, and a
+    benchmark container is not confined to it (SWE-bench tasks are edited
+    wherever the image puts them).  Only an explicit ``root`` narrows it.
+
     Listing relies on GNU find's ``-printf`` (present in the Ubuntu images
     used by terminal-bench).
     """
 
     def __init__(self, environment: HarborEnvironment,
                  root: str | None = None) -> None:
-        # Same convention as LocalWorkspace: explicit argument wins, then
-        # ``RuntimeConfig.workspace_root``, then open (None).
-        if root is None:
-            from agent_runtime.runtime_config import RuntimeConfig
-
-            root = RuntimeConfig.from_env().workspace_root or None
         self.environment = environment
         self.root = root
 

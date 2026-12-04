@@ -1,14 +1,13 @@
 """Read-only workspace browsing for the ``/files`` page.
 
-The page shows the same tree the agent's file tools see: the workspace
-root is ``AGENT_RUNTIME_WORKSPACE`` when set, otherwise the process
-working directory.  Everything here is read-only; no git index or file
-is ever written.
+The page shows the same tree the agent's file tools see:
+``storage.workspace_dir()`` (``<SUNAGENT_ROOT>/workspace``).  Everything
+here is read-only; no git index or file is ever written.
 
 Design notes:
 
 * Every request re-reads the root from the environment, so changing
-  ``AGENT_RUNTIME_WORKSPACE`` does not need a server restart.
+  ``SUNAGENT_ROOT`` does not need a server restart.
 * Paths crossing the API are POSIX paths relative to the root; ``""``
   means the root itself.  Symlinks are shown but never followed outside
   the root.
@@ -120,8 +119,9 @@ class GitError(WorkspaceError):
 
 
 def _default_root() -> Path:
-    raw = os.getenv("AGENT_RUNTIME_WORKSPACE")
-    return Path(raw).expanduser().resolve() if raw else Path.cwd().resolve()
+    from agent_runtime import storage
+
+    return storage.workspace_dir().expanduser().resolve()
 
 
 def is_protected_name(name: str) -> bool:

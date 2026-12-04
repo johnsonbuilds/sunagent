@@ -23,6 +23,8 @@ import os
 from dataclasses import dataclass
 from typing import Any
 
+from agent_runtime import storage
+
 logger = logging.getLogger(__name__)
 
 #: Guard policies accepted by :class:`execution.guard.CommandGuard`.
@@ -93,7 +95,10 @@ class RuntimeConfig:
     retry_4xx: bool = False
     summary_model: str | None = None
     # Run wiring that used to be read deep inside the execution/memory
-    # layers: resolved here, passed down explicitly.
+    # layers: resolved here, passed down explicitly.  The three paths are
+    # derived from ``SUNAGENT_ROOT`` (never read from a variable of their
+    # own) so ``run.config`` still records the actual paths a run used.
+    sunagent_root: str = ""
     workspace_root: str | None = None
     command_guard_mode: str = "blocklist"
     memory_enabled: bool = False
@@ -221,12 +226,14 @@ class RuntimeConfig:
             retry_4xx=retry_4xx,
             summary_model=pick("summary_model",
                                _env_optional_str("AGENT_RUNTIME_SUMMARY_MODEL")),
+            sunagent_root=pick("sunagent_root",
+                               str(storage.sunagent_root())),
             workspace_root=pick("workspace_root",
-                                _env_optional_str("AGENT_RUNTIME_WORKSPACE")),
+                                str(storage.workspace_dir())),
             command_guard_mode=guard_mode,
             memory_enabled=memory_enabled,
             memory_dir=pick("memory_dir",
-                            _env_optional_str("AGENT_RUNTIME_MEMORY_DIR")),
+                            str(storage.workspace_dir() / "memory")),
             skills_dir=(pick("skills_dir",
                              _env_optional_str(ENV_SKILLS_DIR))
                         or DEFAULT_SKILLS_DIR),

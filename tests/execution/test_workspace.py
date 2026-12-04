@@ -178,23 +178,24 @@ class HarborWorkspaceTests(unittest.IsolatedAsyncioTestCase):
             await workspace.write_file("/etc/passwd", "x")
 
     async def test_paths_pass_through_when_root_is_unset(self) -> None:
-        environment = ScriptedEnvironment([FakeExecResult()])
-        workspace = HarborWorkspace(environment)
+        with mock.patch.dict(os.environ, {"SUNAGENT_ROOT": "/host/root"}):
+            environment = ScriptedEnvironment([FakeExecResult()])
+            workspace = HarborWorkspace(environment)
 
-        await workspace.write_file("/etc/hostname", "x")
+            # The host's runtime root must not narrow the container.
+            self.assertIsNone(workspace.root)
+            await workspace.write_file("/etc/hostname", "x")
 
         self.assertIn("base64 -d > /etc/hostname", environment.commands[0])
 
-    async def test_root_defaults_to_workspace_env_var(self) -> None:
-        with mock.patch.dict(os.environ, {"AGENT_RUNTIME_WORKSPACE": "/work"}):
+    async def test_the_runtime_root_does_not_root_the_container(self) -> None:
+        with mock.patch.dict(os.environ, {"SUNAGENT_ROOT": "/host/root"}):
             workspace = HarborWorkspace(ScriptedEnvironment())
 
-        self.assertEqual(workspace.root, "/work")
-        with self.assertRaisesRegex(ValueError, "escapes"):
-            await workspace.write_file("/etc/passwd", "x")
+        self.assertIsNone(workspace.root)
 
-    async def test_explicit_root_beats_env_var(self) -> None:
-        with mock.patch.dict(os.environ, {"AGENT_RUNTIME_WORKSPACE": "/work"}):
+    async def test_explicit_root_wins(self) -> None:
+        with mock.patch.dict(os.environ, {"SUNAGENT_ROOT": "/host/root"}):
             workspace = HarborWorkspace(ScriptedEnvironment(), root="/other")
 
         self.assertEqual(workspace.root, "/other")
@@ -475,7 +476,7 @@ if __name__ == "__main__":
     _sys.path.insert(0, str(next(parent for parent in
                                  _Path(__file__).resolve().parents
                                  if (parent / "conftest.py").is_file())))
-    from _direct_run import isolate_runtime_home
+    from _direct_run import isolate_runtime_root
 
-    isolate_runtime_home()
+    isolate_runtime_root()
     unittest.main()

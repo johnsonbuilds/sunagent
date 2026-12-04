@@ -24,7 +24,7 @@ AgentTurn (loop · context · recovery)
         │
 HarnessSpec · LLM provider · Tool registry · Execution
         │
-RunTrace JSONL · metrics/runs.jsonl · workspace/
+RunTrace JSONL · state/metrics/runs.jsonl · workspace/
 ```
 
 `RunTrace` is the compact internal stream for debugging and benchmark analysis. `EventEmitter` is the channel-facing stream that carries live text, tool cards, and thinking blocks. Channels know nothing about the loop; the loop knows nothing about HTTP or terminals.
@@ -51,7 +51,7 @@ Run one prompt, or omit it for interactive mode:
 ```bash
 uv run agent "List the files in the current directory"
 uv run agent --harness tb-v8 "Fix the failing test"
-uv run agent --trace workspace/traces/demo.jsonl "Inspect the repo"
+uv run agent --trace ~/.sunagent/state/traces/demo.jsonl "Inspect the repo"
 ```
 
 `agent` is the installed console script (`agent_runtime.cli`);
@@ -81,7 +81,7 @@ uv run webui --port 8000
 Open <http://127.0.0.1:8000>. The UI is a Next.js app (`webui/frontend/`)
 exported to static files and served by FastAPI. `./run.sh start` builds
 the front end automatically when its sources changed, then starts the
-server. Sessions and traces live under `workspace/`. The UI can run shell
+server. Sessions and traces live under `~/.sunagent/state/`. The UI can run shell
 commands, so set credentials before exposing it:
 
 ```dotenv
@@ -149,7 +149,19 @@ Scripts are saved under `.scripts/`; long observations spill to `.outputs/`.
 
 ## Context, Memory, Skills
 
-Context strategies are `full_history`, `compact_observations` (deterministic folding over budget), and `llm_summary` (structured LLM snapshot plus a verbatim recent tail). Set `AGENT_RUNTIME_MEMORY=1` to inject a `workspace/memory/` listing; the agent maintains it with file tools. The directory lives under the runtime home (`<home>/memory`), not under the sandbox root, so it survives a change of `AGENT_RUNTIME_WORKSPACE`; the prompt spells the paths relative to the sandbox because the file tools reject anything outside it. A harness declaring `skills: [name]` loads `skills/<name>/SKILL.md` (relative to the process working directory by default; `AGENT_RUNTIME_SKILLS_DIR` overrides the directory). Each skill needs front-matter `name` and `version`, and its core body is capped at 4000 characters: put longer material in `skills/<name>/references/` and point to it from `SKILL.md`. The injected block declares playbook boundaries, versions, directories and precedence. No skills ship with the repo today.
+Context strategies are `full_history`, `compact_observations` (deterministic folding over budget), and `llm_summary` (structured LLM snapshot plus a verbatim recent tail). Set `AGENT_RUNTIME_MEMORY=1` to inject a `memory/` listing; the agent maintains it with file tools. The directory lives inside the agent sandbox (`<SUNAGENT_ROOT>/workspace/memory`), which is the only root the write lock allows, so the prompt spells every path relative to the sandbox and the model can keep writing there. A harness declaring `skills: [name]` loads `skills/<name>/SKILL.md` (relative to the process working directory by default; `AGENT_RUNTIME_SKILLS_DIR` overrides the directory). Each skill needs front-matter `name` and `version`, and its core body is capped at 4000 characters: put longer material in `skills/<name>/references/` and point to it from `SKILL.md`. The injected block declares playbook boundaries, versions, directories and precedence. No skills ship with the repo today.
+
+## Where it writes
+
+One knob, `SUNAGENT_ROOT` (default `~/.sunagent`), holds everything the runtime owns:
+
+```text
+$SUNAGENT_ROOT/
+├── workspace/    the agent sandbox: the only writable root (memory, .outputs/, .scripts/)
+└── state/        the run ledger: sessions, traces, metrics, board, plugins
+```
+
+The model can read `state/` but never write it, so traces and audit logs stay evidence. See [`docs/storage.md`](docs/storage.md) for the full layout.
 
 ## Configuration
 
@@ -158,12 +170,10 @@ Context strategies are `full_history`, `compact_observations` (deterministic fol
 | `LLM_API_KEY` / `LLM_BASE_URL` / `MODEL_ID` | — | provider connection |
 | `AGENT_RUNTIME_MODEL_CATALOG` | `./model.json` | per-model endpoints for the Web UI picker |
 | `AGENT_RUNTIME_HARNESS` | `common-v0` | default harness |
-| `AGENT_RUNTIME_HOME` | `~/.sunagent/home` | sessions, traces, runtime state |
-| `AGENT_RUNTIME_WORKSPACE` | cwd | agent sandbox for file tools and scripts |
+| `SUNAGENT_ROOT` | `~/.sunagent` | the runtime root: `workspace/` (agent sandbox) + `state/` (sessions, traces, metrics, board) |
 | `AGENT_RUNTIME_STREAM` | `1` | set `0` to disable streaming |
 | `AGENT_RUNTIME_COMMAND_GUARD` | `blocklist` | `off`, `blocklist`, or `allowlist` |
-| `AGENT_RUNTIME_MEMORY` | off | set `1` for persistent memory |
-| `AGENT_RUNTIME_MEMORY_DIR` | `<home>/memory` | where persistent memory lives (keep it inside the sandbox) |
+| `AGENT_RUNTIME_MEMORY` | off | set `1` for persistent memory (`workspace/memory/`) |
 | `AGENT_RUNTIME_WEBUI_HOST` / `PORT` | `127.0.0.1` / `8000` | Web UI bind address |
 
 See [`.env.example`](.env.example) for all knobs. Keep real keys out of Git.
@@ -172,7 +182,7 @@ See [`.env.example`](.env.example) for all knobs. Keep real keys out of Git.
 
 Every finished run writes two machine-written records: `run.config` (the
 conditions) and `run.metrics` (the measurements, appended to
-`workspace/metrics/runs.jsonl`). Everything below reads from those plus the
+`state/metrics/runs.jsonl`). Everything below reads from those plus the
 board event stream and `evaluation/records/` — nothing re-parses traces on
 demand.
 
@@ -235,13 +245,13 @@ Details: [`docs/observation.md`](docs/observation.md),
 
 Two recording layers per run:
 
-- **`RunTrace`** (`workspace/traces/<run_id>.jsonl`) — the harness header on
+- **`RunTrace`** (`state/traces/<run_id>.jsonl`) — the harness header on
   line 1, a `run.config` record at run start, then spans (`agent`, `llm`,
   `tool`) and policy events (context, retries, budgets, guards, skills), and a
   final `run.metrics` record. Each record carries `run_id`, `event_id`,
   `event_type`, `timestamp`, `iteration`, and `data`; tool arguments and
   results are intentionally not stored.
-- **Run metrics index** (`workspace/metrics/runs.jsonl`) — one compact line per
+- **Run metrics index** (`state/metrics/runs.jsonl`) — one compact line per
   run: outcome, iterations, tool calls and error kinds, token usage, latency
   breakdown, TTFT, retries, compactions, policy blocks, edited files, error
   stage/code. It carries the join keys (`origin`, `run_id`, `session_id`,
@@ -255,7 +265,7 @@ Two recording layers per run:
 ```python
 from agent_runtime.agent import RunTrace, run_turn
 
-trace = RunTrace(run_id="run-001", output_path="workspace/traces/run-001.jsonl")
+trace = RunTrace(run_id="run-001", output_path="state/traces/run-001.jsonl")
 answer = await run_turn("What's the weather in Singapore?", llm, tools, trace=trace)
 ```
 

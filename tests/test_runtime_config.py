@@ -28,6 +28,8 @@ from agent_runtime.runtime_config import (
     resolve_context_window,
 )
 
+DEFAULT_ROOT = Path.home() / ".sunagent"
+
 
 class RunWiringFieldTests(unittest.TestCase):
     """The newly collapsed run-wiring knobs are parsed in exactly one place."""
@@ -36,10 +38,14 @@ class RunWiringFieldTests(unittest.TestCase):
         with mock.patch.dict(environ, {}, clear=True):
             config = RuntimeConfig.from_env()
 
-        self.assertIsNone(config.workspace_root)
+        # The three paths are derived from the root, never read from a
+        # variable of their own, and still recorded as concrete paths.
+        self.assertEqual(config.sunagent_root, str(DEFAULT_ROOT))
+        self.assertEqual(config.workspace_root, str(DEFAULT_ROOT / "workspace"))
+        self.assertEqual(config.memory_dir,
+                         str(DEFAULT_ROOT / "workspace" / "memory"))
         self.assertEqual(config.command_guard_mode, "blocklist")
         self.assertFalse(config.memory_enabled)
-        self.assertIsNone(config.memory_dir)
         self.assertEqual(config.skills_dir, "skills")
         self.assertIsNone(config.harness)
         self.assertIsNone(config.harness_dirs)
@@ -48,10 +54,9 @@ class RunWiringFieldTests(unittest.TestCase):
 
     def test_env_values_are_picked_up(self) -> None:
         env = {
-            "AGENT_RUNTIME_WORKSPACE": "/work",
+            "SUNAGENT_ROOT": "/root-x",
             "AGENT_RUNTIME_COMMAND_GUARD": " AllowList ",
             "AGENT_RUNTIME_MEMORY": "on",
-            "AGENT_RUNTIME_MEMORY_DIR": "/mem",
             "AGENT_RUNTIME_SKILLS_DIR": "/skills",
             "AGENT_RUNTIME_HARNESS": "coding-v1",
             "AGENT_RUNTIME_ALLOW_EXTERNAL_READS": "0",
@@ -59,13 +64,29 @@ class RunWiringFieldTests(unittest.TestCase):
         with mock.patch.dict(environ, env, clear=True):
             config = RuntimeConfig.from_env()
 
-        self.assertEqual(config.workspace_root, "/work")
+        self.assertEqual(config.sunagent_root, "/root-x")
+        self.assertEqual(config.workspace_root, "/root-x/workspace")
         self.assertEqual(config.command_guard_mode, "allowlist")
         self.assertTrue(config.memory_enabled)
         self.assertFalse(config.allow_external_reads)
-        self.assertEqual(config.memory_dir, "/mem")
+        self.assertEqual(config.memory_dir, "/root-x/workspace/memory")
         self.assertEqual(config.skills_dir, "/skills")
         self.assertEqual(config.harness, "coding-v1")
+
+    def test_removed_variables_no_longer_move_the_paths(self) -> None:
+        # No transitional aliases: the old knobs are ignored outright.
+        env = {
+            "AGENT_RUNTIME_HOME": "/legacy-home",
+            "AGENT_RUNTIME_WORKSPACE": "/legacy-workspace",
+            "AGENT_RUNTIME_MEMORY_DIR": "/legacy-memory",
+        }
+        with mock.patch.dict(environ, env, clear=True):
+            config = RuntimeConfig.from_env()
+
+        self.assertEqual(config.sunagent_root, str(DEFAULT_ROOT))
+        self.assertEqual(config.workspace_root, str(DEFAULT_ROOT / "workspace"))
+        self.assertEqual(config.memory_dir,
+                         str(DEFAULT_ROOT / "workspace" / "memory"))
 
     def test_empty_skills_dir_falls_back_to_cwd_skills(self) -> None:
         with mock.patch.dict(environ,
@@ -125,8 +146,8 @@ class ExplicitInjectionTests(unittest.TestCase):
         runtime = RuntimeConfig(model="m", base_url=None,
                                 workspace_root="/from-config")
         with mock.patch.dict(environ,
-                             {"AGENT_RUNTIME_WORKSPACE": "/work"}, clear=True):
-            self.assertEqual(LocalWorkspace().root, Path("/work"))
+                             {"SUNAGENT_ROOT": "/work"}, clear=True):
+            self.assertEqual(LocalWorkspace().root, Path("/work/workspace"))
             self.assertEqual(LocalWorkspace(runtime=runtime).root,
                              Path("/from-config"))
             self.assertEqual(LocalWorkspace(root="/other").root,
@@ -143,12 +164,12 @@ class ExplicitInjectionTests(unittest.TestCase):
             self.assertTrue(RuntimeConfig.from_env().memory_enabled)
 
     def test_memory_root_prefers_the_explicit_dir(self) -> None:
-        with mock.patch.dict(environ,
-                             {"AGENT_RUNTIME_MEMORY_DIR": "/from-env"},
+        with mock.patch.dict(environ, {"SUNAGENT_ROOT": "/from-env"},
                              clear=True):
             self.assertEqual(memory_root(Path("/explicit")),
                              Path("/explicit").resolve())
-            self.assertEqual(memory_root(), Path("/from-env").resolve())
+            self.assertEqual(memory_root(),
+                             Path("/from-env") / "workspace" / "memory")
 
 
 class _Adapter:

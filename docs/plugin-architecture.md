@@ -5,7 +5,8 @@
 
 > 实施记录（分支 `feat/plugin-seam`，off `main`）：
 > - 步骤 1：`fix/proxy-and-503`（cherry-pick `run.sh` 代理清理 + webui 503 错误信息），单独 PR。
-> - 步骤 2：`storage.runtime_home()` 默认 `~/.sunagent/home`（2026-12-03 修订，原双态规则作废）；
+> - 步骤 2：`storage.sunagent_root()` 默认 `~/.sunagent`（2026-12-03 修订，原双态规则作废；同日再收敛为
+>   单一 `SUNAGENT_ROOT` + `state/` / `workspace/` 两个子目录，见 `docs/sunagent-root-layout-change.md`）；
 >   `harnesses/*.yaml` 进 wheel（hatch `force-include` →
 >   `agent_runtime/harnesses`，`builtin_harnesses_dir()` 读取）；`agent` 入口迁入 `agent_runtime/cli.py`
 >   （根目录 `run_agent.py` 保留为 shim）；webui 前端缺失时启动即提示；`tests/test_packaging.py` 打包 smoke。
@@ -236,7 +237,7 @@ class Plugin(Protocol):
 | `agent_runtime.tools.spec` | `ToolSpec` |
 | `agent_runtime.tools.tools` | `ToolRegistry`、`ToolExecutor` |
 | `agent_runtime.runtime_config` | `RuntimeConfig` |
-| `agent_runtime.storage` | `runtime_home`、`plugin_dir` |
+| `agent_runtime.storage` | `sunagent_root`、`state_dir`、`workspace_dir`、`plugin_dir` |
 | `agent_runtime.harness` | `HarnessSpec`、`HarnessError`、`load_harness` |
 | `agent_runtime.skills` | `Skill`、`resolve_skills` |
 | `agent_runtime.execution.base` | `Workspace`、`ShellExecutor` |
@@ -250,16 +251,18 @@ class Plugin(Protocol):
 
 ```python
 def plugin_dir(name: str) -> Path:
-    """Where a plugin keeps its own data, under the runtime home."""
-    return runtime_home() / "plugins" / name
+    """Where a plugin keeps its own data: state/plugins/<name>."""
+    return state_dir() / "plugins" / name
 ```
 
-- 保留"一个地方决定路径"的契约：插件不自己拼 `runtime_home()`；
-- 保留安全属性：路径在 runtime home 下，不在 agent sandbox 里，模型不可写；
+- 保留"一个地方决定路径"的契约：插件不自己拼 `state_dir()`；
+- 保留安全属性：路径在 `<root>/state` 下，不在 agent sandbox（`<root>/workspace`）里，模型不可写；
 - 替代 `social_dir()` / `browser_audit_path()`。browser 插件用
   `plugin_dir("browser") / "actions.jsonl"` 作为审计日志。
-- 该功能尚未发布，路径从 `workspace/social/` 改为 `workspace/plugins/browser/`
-  不需要迁移；同步更新 `storage.py` 的模块 docstring。
+- 保留 `plugins/` 这一层（而不是直接放 `state/<name>/`），否则插件名会和
+  `sessions/` / `traces/` / `metrics/` 抢命名空间；
+- 路径变化：`workspace/plugins/browser/` → `<root>/state/plugins/browser/`
+  （3.6.0 迁移见 `docs/sunagent-root-layout-change.md` §8）。
 
 ### 5.4 插件资产的读写边界
 
@@ -513,6 +516,12 @@ harness_dirs: tuple[str, ...] | None = None
 skills_dirs: tuple[str, ...] | None = None
 ```
 
+路径字段（3.6.0 起）：`sunagent_root` / `workspace_root` / `memory_dir` **都保留**，
+但不再是独立旋钮，而是从 `SUNAGENT_ROOT` 派生的具体路径（`storage.sunagent_root()` /
+`storage.workspace_dir()` / `storage.workspace_dir()/"memory"`），`from_env()` 不再读
+`AGENT_RUNTIME_WORKSPACE` / `AGENT_RUNTIME_MEMORY_DIR`。保留字段的理由：`run.config`
+和 trace 仍记录**实际路径**，可复现性不丢。
+
 **默认值必须是 `None`，不能是 `()`**：§8.4 把 `()` 定义为“不扫插件目录”，而
 `open_turn(runtime=None)` / `create_agent_turn(runtime=None)` / 直接 `AgentRunner()` 这些
 路径会把 `config.harness_dirs` / `config.skills_dirs` 原样透传下去。若默认值是 `()`，
@@ -611,14 +620,15 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
 1. **清理 diff**：把 `run.sh` 代理清理、`webui/server.py` 错误信息 cherry-pick 到
    `main`（或单独 PR），让 `feat/browser-tool` 只剩 browser 专属改动。
 2. **独立安装自洽（P0，先做）**：不先修这一项，后面所有“装包验收”都跑不通。
-   - `storage.runtime_home()`：**单一用户目录，不做双态**（2026-12-03 修订，取代原双态规则）：
-     - 默认 `~/.sunagent/home`，`AGENT_RUNTIME_HOME` 最高优先；
+   - `storage.sunagent_root()`：**单一用户目录，不做双态**（2026-12-03 修订，取代原双态规则）：
+     - 默认 `~/.sunagent`，`SUNAGENT_ROOT` 是唯一开关（3.6.0 起不再读 `AGENT_RUNTIME_HOME`）；
      - 源码仓、wheel、git tag 三种安装态解析到同一路径：重建 venv 不会删掉运行状态，
        只读安装不会 `PermissionError`，仓库布局也不再是契约的一部分；
-     - `storage.default_workspace_root()` 同理：`AGENT_RUNTIME_WORKSPACE` 优先，
-       默认 `~/.sunagent/workspace`，**不再回落到进程 cwd**；
-     - 测试：断言默认值等于 `~/.sunagent/home` / `~/.sunagent/workspace`，
-       且既不在 `site-packages` 下也不等于 `<cwd>/workspace`。
+     - 两个子目录：`storage.state_dir()`＝`<root>/state`（sessions / traces / metrics /
+       board / plugins），`storage.workspace_dir()`＝`<root>/workspace`（agent sandbox，
+       含 `memory/`），**不再回落到进程 cwd**；
+     - 测试：断言默认值等于 `~/.sunagent/state` / `~/.sunagent/workspace`，
+       两者同父目录且 `state/` 不在 `workspace/` 内。
    - 内置 `harnesses/*.yaml` 纳入包资源（wheel 打包 + `importlib.resources` 读取），
      `REPO_HARNESSES_DIR` 仅作为源码仓回退；
    - `agent` 入口从根目录 `run_agent.py` 迁入 `agent_runtime` 包内（`[project.scripts]` 同步改）；
@@ -665,9 +675,10 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
   - `collect_plugin_dirs()`：`harness_dirs()` 抛异常 / 返回不存在的目录 → warning + skip，
     其他插件目录仍收集；`discover_plugins()` 结果按 `ep.name` 排序。
 - `tests/tools/test_registry.py`：`BUILTIN_TOOLS` 去掉 `browser`。
-- `tests/test_storage.py`：`plugin_dir("x")` 在 `runtime_home()/plugins/x` 下；
-  默认 `runtime_home()` 是 `~/.sunagent/home`、`default_workspace_root()` 是
-  `~/.sunagent/workspace`，两者同父目录且既不在 `site-packages` 下也不等于 `<cwd>/workspace`。
+- `tests/test_storage.py`：`plugin_dir("x")` 在 `state_dir()/plugins/x` 下；
+  默认 `state_dir()` 是 `~/.sunagent/state`、`workspace_dir()` 是
+  `~/.sunagent/workspace`，两者同父目录、`state/` 不在 `workspace/` 内，
+  memory 在 `workspace/` 内可写、`state/traces/run-x.jsonl` 不可写。
 - `tests/harness/test_list_harnesses.py`：`list_harnesses(extra_dirs=[tmp])` 能找到插件目录里的 yaml；
   多目录同名 `spec.id` 去重且本地优先；`extra_dirs=None` 自动合并已发现插件目录，`()` 关闭。
 - `tests/harness/test_skills.py`：`resolve_skills(..., extra_dirs=[tmp])` 能找到插件目录里的 skill。
@@ -680,7 +691,7 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
   与 `run.config` 快照断言；`harness_dirs` / `skills_dirs` 默认 `None`（不是 `()`），
   `resolve_runtime_config()` 冻结为具体 `tuple`（无插件时 `()`）。
 - 打包 smoke：`uv build` 后在临时 venv `pip install dist/*.whl`，断言 `agent --help` 可运行、
-  `list_harnesses()` 含 `general-v1`、`runtime_home()` 不在 `site-packages` 下。
+  `list_harnesses()` 含 `general-v1`、默认根目录是 `~/.sunagent` 且不在 `site-packages` 下。
 
 ### 10.2 私有 repo
 
@@ -696,7 +707,7 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
 - 公开 repo：`uv run pytest -q` 全绿；不装私有包时 `pip install sunagent` 成功，
   `create_default_registry()` 不含 `browser`，webui 正常启动。
 - 独立安装：从 wheel / git tag 装到干净 venv 后，`agent` 可运行、内置 harness 可见、
-  `runtime_home()` 不在 `site-packages` 下、webui 能启动（前端产物缺失时给出明确提示）。
+  `sunagent_root()` 不在 `site-packages` 下、webui 能启动（前端产物缺失时给出明确提示）。
 - 文件边界：默认配置下模型可用 `read_file` 读工作区外文件，`write_file` / `edit_file` /
   `apply_patch` 对工作区外路径均立即报 `path escapes the workspace`；
   设 `AGENT_RUNTIME_ALLOW_EXTERNAL_READS=0` 后读写全部回到严格隔离。
@@ -728,10 +739,10 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
 
 ### 11.3 storage 安全属性
 
-审计日志必须在 runtime home 下（模型不可写），这个属性要保留；
-`plugin_dir("browser")` 仍返回 runtime home 下，语义不变。插件不得把审计日志写进
-agent sandbox。独立安装态下 runtime home 是用户数据目录（§9 步骤 2），审计日志随之落位，
-仍不在 sandbox 内。
+审计日志必须在 runtime root 下（模型不可写），这个属性要保留；
+`plugin_dir("browser")` 仍返回 `state/plugins/<name>`（在 sandbox 外），语义不变。插件不得把审计日志写进
+agent sandbox（`<root>/workspace`）。独立安装态下 runtime root 是用户数据目录（§9 步骤 2），
+审计日志随之落位，仍不在 sandbox 内。
 
 ### 11.4 隐私 checklist
 
@@ -748,7 +759,7 @@ agent sandbox。独立安装态下 runtime home 是用户数据目录（§9 步�
 
 | 位置 | 现状 | 后果 |
 |---|---|---|
-| `storage.py` 曾用 `_PROJECT_ROOT = Path(__file__).resolve().parents[2]` 作默认 home | 装进 `site-packages` 后 `parents[2]` 是 `<venv>/lib/python3.12` | 未设 `AGENT_RUNTIME_HOME` 时，会话 / trace / 审计日志写进 venv（重建即丢，或只读环境 `PermissionError`）。处理：默认改为 `~/.sunagent/home`，与安装态无关（§9 步骤 2） |
+| `storage.py` 曾用 `_PROJECT_ROOT = Path(__file__).resolve().parents[2]` 作默认根 | 装进 `site-packages` 后 `parents[2]` 是 `<venv>/lib/python3.12` | 未设 `SUNAGENT_ROOT` 时，会话 / trace / 审计日志写进 venv（重建即丢，或只读环境 `PermissionError`）。处理：默认改为 `~/.sunagent`，与安装态无关（§9 步骤 2） |
 | `harness/loader.py` `REPO_HARNESSES_DIR` + wheel `packages` 不含根目录 `harnesses/` | 内置 `*.yaml` 未进 wheel | 装包后只剩 `baseline-v0`，`general-v1` / `coding-v1` 全部不可见 |
 | `pyproject.toml` `agent = "run_agent:main"` | `run_agent.py` 未进 wheel | 装包后 `agent` 直接 `ModuleNotFoundError` |
 | `webui/frontend/out` 在 `.gitignore` | git tag 安装不含前端产物 | 启动 webui 只看到 "frontend not built" |

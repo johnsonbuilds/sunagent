@@ -41,7 +41,7 @@
 | 状态 | 人工维护：`backlog / todo / doing / review / done` | agent 跑完不等于人验收通过，`review` 有实际意义 |
 | 运行状态 | `busy` 只作为卡片上的“运行中”指示 | 不把运行时状态当列，避免列自动跳动 |
 | 排序 | 每列内 `position` 整数，服务端归一化 | 拖拽后由服务端返回完整快照，前端不用自己算 |
-| 持久化 | 单文件 `workspace/board.json` | 单用户本地工具，最简单；原子写即可 |
+| 持久化 | 单文件 `state/board.json`（`<SUNAGENT_ROOT>/state/`） | 单用户本地工具，最简单；原子写即可 |
 | 入口 | 左侧导航一级视图 | 符合已确认的交互 |
 | 删除任务 | 默认只删任务，保留对话 | 避免误删有价值的会话 |
 | 拖拽 | 原生 HTML5 DnD + 卡片“移动到…”菜单兜底 | 不引新依赖；菜单覆盖触屏和无障碍 |
@@ -160,10 +160,10 @@
 
 ```python
 def board_path() -> Path:
-    return runtime_home() / "board.json"
+    return state_dir() / "board.json"
 ```
 
-即默认 `workspace/board.json`，与 `sessions/`、`traces/` 同级。
+即默认 `~/.sunagent/state/board.json`，与 `sessions/`、`traces/` 同级（均在 sandbox 外，模型不可写）。
 
 ### 4.2 文件结构
 

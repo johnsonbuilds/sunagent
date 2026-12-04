@@ -109,7 +109,7 @@ class LocalWorkspace:
 
     The root defaults to ``RuntimeConfig.workspace_root`` (from the
     injected ``runtime``, else resolved here once) or
-    ``storage.default_workspace_root()`` (``~/.sunagent/workspace``) — never
+    ``storage.workspace_dir()`` (``<SUNAGENT_ROOT>/workspace``) — never
     the process cwd, so the sandbox does not depend on where the runtime was
     started.  Writes must stay inside the root, so ``../`` escapes and
     absolute paths pointing elsewhere are rejected with ``ValueError``.
@@ -132,9 +132,9 @@ class LocalWorkspace:
             if raw:
                 base = Path(raw).expanduser()
             else:
-                from agent_runtime.storage import default_workspace_root
+                from agent_runtime.storage import workspace_dir
 
-                base = default_workspace_root()
+                base = workspace_dir()
         else:
             base = Path(root).expanduser()
         self.root: Path = base.resolve()
