@@ -351,13 +351,14 @@ class MemoryLocationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((notes.parent / "memory").exists())
             self.assertIn("`notes/`", view.block)
 
-    def test_default_layout_under_the_project_checkout(self) -> None:
-        # The shipped default: sandbox = project root, home = <root>/workspace.
+    def test_default_layout_under_the_user_root(self) -> None:
+        # The shipped default: home = ~/.sunagent/home, independent of the
+        # repository and of the venv.
         with mock.patch.dict(environ, {ENV_MEMORY: "1"}, clear=False):
             environ.pop(HOME_ENV, None)
             environ.pop(ENV_MEMORY_DIR, None)
             self.assertEqual(memory_root(),
-                             Path(__file__).parents[2] / "workspace" / "memory")
+                             Path.home() / ".sunagent" / "home" / "memory")
 
 
 class MemoryLoopIntegrationTests(unittest.IsolatedAsyncioTestCase):

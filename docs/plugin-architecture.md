@@ -5,7 +5,8 @@
 
 > 实施记录（分支 `feat/plugin-seam`，off `main`）：
 > - 步骤 1：`fix/proxy-and-503`（cherry-pick `run.sh` 代理清理 + webui 503 错误信息），单独 PR。
-> - 步骤 2：`storage.runtime_home()` 双态；`harnesses/*.yaml` 进 wheel（hatch `force-include` →
+> - 步骤 2：`storage.runtime_home()` 默认 `~/.sunagent/home`（2026-12-03 修订，原双态规则作废）；
+>   `harnesses/*.yaml` 进 wheel（hatch `force-include` →
 >   `agent_runtime/harnesses`，`builtin_harnesses_dir()` 读取）；`agent` 入口迁入 `agent_runtime/cli.py`
 >   （根目录 `run_agent.py` 保留为 shim）；webui 前端缺失时启动即提示；`tests/test_packaging.py` 打包 smoke。
 > - 步骤 3：`RuntimeConfig.allow_external_reads` + `LocalWorkspace._resolve(write=)` / `check_writable()`，
@@ -610,16 +611,14 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
 1. **清理 diff**：把 `run.sh` 代理清理、`webui/server.py` 错误信息 cherry-pick 到
    `main`（或单独 PR），让 `feat/browser-tool` 只剩 browser 专属改动。
 2. **独立安装自洽（P0，先做）**：不先修这一项，后面所有“装包验收”都跑不通。
-   - `storage.runtime_home()`：**双态规则**，不要一刀切切到用户数据目录：
-     - 源码仓布局（`_PROJECT_ROOT / "pyproject.toml"` 存在，且 `_PROJECT_ROOT` 不在
-       `site-packages` 下）→ 保持 `_PROJECT_ROOT / "workspace"`，现有本地数据
-       （`sessions/`、`board.json`、`memory/`、`metrics/`）与
-       `tests/test_storage.py::test_the_default_home_is_the_project_workspace` 不变；
-     - 独立安装态（`_PROJECT_ROOT` 落在 `site-packages`）→ 回落到用户数据目录
-       （`$XDG_DATA_HOME/sunagent`，默认 `~/.local/share/sunagent`）；
-     - `AGENT_RUNTIME_HOME` 仍最高优先，两态都覆盖；
-     - 测试：源码仓态断言 `runtime_home() == _PROJECT_ROOT / "workspace"`；
-       模拟装包态（monkeypatch `_PROJECT_ROOT` 到 `site-packages` 路径）断言落到用户数据目录。
+   - `storage.runtime_home()`：**单一用户目录，不做双态**（2026-12-03 修订，取代原双态规则）：
+     - 默认 `~/.sunagent/home`，`AGENT_RUNTIME_HOME` 最高优先；
+     - 源码仓、wheel、git tag 三种安装态解析到同一路径：重建 venv 不会删掉运行状态，
+       只读安装不会 `PermissionError`，仓库布局也不再是契约的一部分；
+     - `storage.default_workspace_root()` 同理：`AGENT_RUNTIME_WORKSPACE` 优先，
+       默认 `~/.sunagent/workspace`，**不再回落到进程 cwd**；
+     - 测试：断言默认值等于 `~/.sunagent/home` / `~/.sunagent/workspace`，
+       且既不在 `site-packages` 下也不等于 `<cwd>/workspace`。
    - 内置 `harnesses/*.yaml` 纳入包资源（wheel 打包 + `importlib.resources` 读取），
      `REPO_HARNESSES_DIR` 仅作为源码仓回退；
    - `agent` 入口从根目录 `run_agent.py` 迁入 `agent_runtime` 包内（`[project.scripts]` 同步改）；
@@ -667,8 +666,8 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
     其他插件目录仍收集；`discover_plugins()` 结果按 `ep.name` 排序。
 - `tests/tools/test_registry.py`：`BUILTIN_TOOLS` 去掉 `browser`。
 - `tests/test_storage.py`：`plugin_dir("x")` 在 `runtime_home()/plugins/x` 下；
-  源码仓态 `runtime_home()` 仍是 `<repo>/workspace`（现有用例不变）；
-  模拟装包态（`_PROJECT_ROOT` 在 `site-packages` 下）时落到用户数据目录，不在 venv 内。
+  默认 `runtime_home()` 是 `~/.sunagent/home`、`default_workspace_root()` 是
+  `~/.sunagent/workspace`，两者同父目录且既不在 `site-packages` 下也不等于 `<cwd>/workspace`。
 - `tests/harness/test_list_harnesses.py`：`list_harnesses(extra_dirs=[tmp])` 能找到插件目录里的 yaml；
   多目录同名 `spec.id` 去重且本地优先；`extra_dirs=None` 自动合并已发现插件目录，`()` 关闭。
 - `tests/harness/test_skills.py`：`resolve_skills(..., extra_dirs=[tmp])` 能找到插件目录里的 skill。
@@ -749,7 +748,7 @@ agent sandbox。独立安装态下 runtime home 是用户数据目录（§9 步�
 
 | 位置 | 现状 | 后果 |
 |---|---|---|
-| `storage.py` `_PROJECT_ROOT = Path(__file__).resolve().parents[2]` | 装进 `site-packages` 后 `parents[2]` 是 `<venv>/lib/python3.12` | 未设 `AGENT_RUNTIME_HOME` 时，会话 / trace / 审计日志写进 venv（重建即丢，或只读环境 `PermissionError`）。处理：双态规则（§9 步骤 2），源码仓态保持 `<repo>/workspace` |
+| `storage.py` 曾用 `_PROJECT_ROOT = Path(__file__).resolve().parents[2]` 作默认 home | 装进 `site-packages` 后 `parents[2]` 是 `<venv>/lib/python3.12` | 未设 `AGENT_RUNTIME_HOME` 时，会话 / trace / 审计日志写进 venv（重建即丢，或只读环境 `PermissionError`）。处理：默认改为 `~/.sunagent/home`，与安装态无关（§9 步骤 2） |
 | `harness/loader.py` `REPO_HARNESSES_DIR` + wheel `packages` 不含根目录 `harnesses/` | 内置 `*.yaml` 未进 wheel | 装包后只剩 `baseline-v0`，`general-v1` / `coding-v1` 全部不可见 |
 | `pyproject.toml` `agent = "run_agent:main"` | `run_agent.py` 未进 wheel | 装包后 `agent` 直接 `ModuleNotFoundError` |
 | `webui/frontend/out` 在 `.gitignore` | git tag 安装不含前端产物 | 启动 webui 只看到 "frontend not built" |

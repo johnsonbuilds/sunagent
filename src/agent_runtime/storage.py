@@ -10,15 +10,16 @@ Everything the runtime persists lives under one root (``<home>/``):
     board.json  the single web UI task board
     board_events.jsonl  board lifecycle events (append-only history)
 
-``<home>`` is ``AGENT_RUNTIME_HOME`` when set.  Otherwise it depends on how
-the runtime was installed: a source checkout keeps its state in
-``workspace/`` next to the project root, while an installed package (wheel /
-git tag, i.e. ``site-packages``) falls back to the user data directory
-(``$XDG_DATA_HOME/sunagent``, default ``~/.local/share/sunagent``) so a
-reinstall of the venv cannot delete it.  Persistent memory sits here rather
-than in the sandbox because it must survive a change of sandbox; the model is
-still told a sandbox-relative path, because the file tools refuse to write
-anything outside it.
+``<home>`` is ``AGENT_RUNTIME_HOME`` when set, and ``~/.sunagent/home``
+otherwise.  The default is deliberately neither the repository nor the venv:
+a source checkout, a wheel install and a git-tag install all resolve the same
+path, so a rebuild cannot delete run state and a read-only install cannot
+raise.  The file tools' root follows the same rule — ``AGENT_RUNTIME_WORKSPACE``
+when set, ``~/.sunagent/workspace`` otherwise — so the agent's sandbox never
+silently becomes whatever directory the runtime happened to start in.
+Persistent memory sits here rather than in the sandbox because it must survive
+a change of sandbox; the model is still told a sandbox-relative path, because
+the file tools refuse to write anything outside it.
 
 Not owned here: the agent's sandbox (``AGENT_RUNTIME_WORKSPACE`` with its
 ``.outputs/`` spills and ``.scripts/``) and the versioned research artefacts
@@ -32,50 +33,41 @@ import os
 from pathlib import Path
 
 
-# The project root, i.e. the directory that holds ``src/`` and ``webui/``.
-# Anchored on this module so the default root ignores the process cwd.
-_MODULE_PATH = Path(__file__).resolve()
-_PROJECT_ROOT = _MODULE_PATH.parents[2]
-
-DEFAULT_HOME_DIRNAME = "workspace"
-
-#: Directory name under the user data dir when the runtime is installed.
-INSTALLED_HOME_DIRNAME = "sunagent"
+#: Directory under the user's home that holds everything the runtime owns.
+DEFAULT_ROOT_DIRNAME = ".sunagent"
+#: Subdirectory of the root holding sessions, traces, metrics and memory.
+DEFAULT_HOME_DIRNAME = "home"
+#: Subdirectory of the root the file tools are rooted at by default.
+DEFAULT_WORKSPACE_DIRNAME = "workspace"
 
 
-def _in_site_packages(path: Path) -> bool:
-    return "site-packages" in path.parts or "dist-packages" in path.parts
-
-
-def _default_home() -> Path:
-    """``<repo>/workspace`` in a source checkout, user data dir when installed.
-
-    ``parents[2]`` of this module is the project root in a checkout and the
-    interpreter's ``lib/pythonX.Y`` once the package lives in ``site-packages``
-    — writing there would put sessions and traces inside the venv, where a
-    rebuild silently deletes them (or a read-only install raises).  The
-    installed check looks at the module path itself, because ``parents[2]``
-    sits one level *above* ``site-packages``.
-    """
-    if ((_PROJECT_ROOT / "pyproject.toml").is_file()
-            and not _in_site_packages(_MODULE_PATH)):
-        return _PROJECT_ROOT / DEFAULT_HOME_DIRNAME
-    raw = os.getenv("XDG_DATA_HOME")
-    base = Path(raw).expanduser() if raw else Path.home() / ".local" / "share"
-    return base / INSTALLED_HOME_DIRNAME
+def user_root() -> Path:
+    """``~/.sunagent``: the one directory the runtime owns on this host."""
+    return Path.home() / DEFAULT_ROOT_DIRNAME
 
 
 def runtime_home() -> Path:
     """The root directory of everything the runtime persists.
 
-    ``AGENT_RUNTIME_HOME`` overrides it; the default is ``workspace/`` inside a
-    source checkout and the user data directory for an installed package.
+    ``AGENT_RUNTIME_HOME`` overrides it; the default is ``~/.sunagent/home``.
     Read per call so the environment can change at runtime.
     """
     raw = os.getenv("AGENT_RUNTIME_HOME")
     if raw:
         return Path(raw).expanduser()
-    return _default_home()
+    return user_root() / DEFAULT_HOME_DIRNAME
+
+
+def default_workspace_root() -> Path:
+    """The file tools' root when ``AGENT_RUNTIME_WORKSPACE`` is unset.
+
+    ``~/.sunagent/workspace``, not the process cwd: the agent's sandbox must
+    not silently become whatever directory the runtime happened to start in.
+    """
+    raw = os.getenv("AGENT_RUNTIME_WORKSPACE")
+    if raw:
+        return Path(raw).expanduser()
+    return user_root() / DEFAULT_WORKSPACE_DIRNAME
 
 
 def sessions_dir() -> Path:
@@ -127,7 +119,8 @@ def plugin_dir(name: str) -> Path:
 
 
 __all__ = [
-    "DEFAULT_HOME_DIRNAME", "INSTALLED_HOME_DIRNAME", "runtime_home",
+    "DEFAULT_HOME_DIRNAME", "DEFAULT_ROOT_DIRNAME", "DEFAULT_WORKSPACE_DIRNAME",
+    "default_workspace_root", "runtime_home", "user_root",
     "board_path", "board_events_path", "metrics_dir",
     "metrics_path", "plugin_dir",
     "sessions_dir", "trace_path", "traces_dir",

@@ -11,13 +11,24 @@ from agent_runtime import storage
 
 
 class RuntimeHomeTests(unittest.TestCase):
-    def test_the_default_home_is_the_project_workspace(self) -> None:
+    def test_the_default_home_is_the_user_root(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("AGENT_RUNTIME_HOME", None)
             home = storage.runtime_home()
 
-        self.assertEqual(home.name, "workspace")
-        self.assertTrue(home.is_dir() or home.parent.is_dir())
+        self.assertEqual(home, Path.home() / ".sunagent" / "home")
+
+    def test_the_default_is_neither_the_repo_nor_the_venv(self) -> None:
+        # A source checkout, a wheel and a git tag must all resolve the same
+        # path: a rebuild cannot delete run state, a read-only install cannot
+        # raise, and the repo layout is not part of the contract.
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGENT_RUNTIME_HOME", None)
+            home = storage.runtime_home()
+
+        self.assertNotIn("site-packages", str(home))
+        self.assertNotEqual(home, Path.cwd() / "workspace")
+        self.assertEqual(home.parent, storage.user_root())
 
     def test_the_env_var_moves_the_whole_home(self) -> None:
         with patch.dict(os.environ, {"AGENT_RUNTIME_HOME": "/tmp/elsewhere"}):
@@ -63,39 +74,29 @@ class IsolationTests(unittest.TestCase):
             str(checkout_home)))
 
 
-class InstalledLayoutTests(unittest.TestCase):
-    """A wheel install must not write its state into the venv."""
+class DefaultWorkspaceRootTests(unittest.TestCase):
+    """The file tools' root is a user directory, not the process cwd."""
 
-    INSTALLED = Path("/venv/lib/python3.12/site-packages")
+    def test_the_default_workspace_is_the_user_root(self) -> None:
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("AGENT_RUNTIME_WORKSPACE", None)
+            root = storage.default_workspace_root()
 
-    def test_a_site_packages_root_falls_back_to_the_user_data_dir(self) -> None:
-        with patch.dict(os.environ, {"XDG_DATA_HOME": "/data"}, clear=False):
-            os.environ.pop("AGENT_RUNTIME_HOME", None)
-            with patch.object(storage, "_PROJECT_ROOT", self.INSTALLED):
-                home = storage.runtime_home()
+        self.assertEqual(root, Path.home() / ".sunagent" / "workspace")
 
-        self.assertEqual(home, Path("/data/sunagent"))
+    def test_the_env_var_moves_the_workspace(self) -> None:
+        with patch.dict(os.environ, {"AGENT_RUNTIME_WORKSPACE": "/work"}):
+            self.assertEqual(storage.default_workspace_root(), Path("/work"))
 
-    def test_the_user_data_dir_defaults_to_xdg(self) -> None:
+    def test_home_and_workspace_are_siblings_under_one_root(self) -> None:
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("AGENT_RUNTIME_HOME", None)
-            os.environ.pop("XDG_DATA_HOME", None)
-            with patch.object(storage, "_PROJECT_ROOT", self.INSTALLED):
-                home = storage.runtime_home()
-
-        self.assertEqual(home, Path.home() / ".local" / "share" / "sunagent")
-
-    def test_the_env_var_still_wins_when_installed(self) -> None:
-        with patch.dict(os.environ, {"AGENT_RUNTIME_HOME": "/tmp/elsewhere"}):
-            with patch.object(storage, "_PROJECT_ROOT", self.INSTALLED):
-                self.assertEqual(storage.runtime_home(), Path("/tmp/elsewhere"))
-
-    def test_a_source_checkout_keeps_the_project_workspace(self) -> None:
-        with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("AGENT_RUNTIME_HOME", None)
+            os.environ.pop("AGENT_RUNTIME_WORKSPACE", None)
             home = storage.runtime_home()
+            root = storage.default_workspace_root()
 
-        self.assertEqual(home, storage._PROJECT_ROOT / "workspace")
+        self.assertEqual(home.parent, root.parent)
+        self.assertNotEqual(home, root)
 
 
 class PluginDirTests(unittest.TestCase):

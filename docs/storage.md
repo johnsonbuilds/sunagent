@@ -9,7 +9,7 @@ matters when you want to delete something, back it up, or commit it.
 Everything the runtime writes at run time lives under a single root:
 
 ```
-workspace/                     ← AGENT_RUNTIME_HOME (default: <repo>/workspace)
+~/.sunagent/home/              ← AGENT_RUNTIME_HOME (default: ~/.sunagent/home)
 ├── sessions/                  one JSON document per browser conversation
 │   └── sess-<hex12>.json
 ├── traces/                    one JSONL file per agent turn
@@ -27,11 +27,14 @@ The root is resolved in one place — `src/agent_runtime/storage.py` —
 so "where does this write?" always has the same answer.  Set
 `AGENT_RUNTIME_HOME` to move the whole tree.
 
-The default depends on how the runtime was installed: a source checkout
-keeps its state in `<repo>/workspace`, while an installed package (wheel /
-git tag, i.e. `site-packages`) falls back to `$XDG_DATA_HOME/sunagent`
-(default `~/.local/share/sunagent`) so reinstalling the venv cannot delete
-it.  `AGENT_RUNTIME_HOME` wins in both cases.
+The default is a user directory, not the repository and not the venv: a
+source checkout, a wheel install and a git-tag install all resolve
+`~/.sunagent/home`, so a rebuild cannot delete run state and a read-only
+install cannot raise.  `AGENT_RUNTIME_HOME` overrides it.
+
+The file tools' root follows the same rule: `AGENT_RUNTIME_WORKSPACE` when
+set, `~/.sunagent/workspace` otherwise — never the process cwd, so the
+agent's sandbox does not depend on where the runtime was started.
 
 `workspace/` is git-ignored: it is disposable run state.
 
@@ -107,7 +110,7 @@ existing one.
 
 | Variable | Default | Effect |
 |---|---|---|
-| `AGENT_RUNTIME_HOME` | `<repo>/workspace` | the root of all runtime state (sessions, traces, memory) |
+| `AGENT_RUNTIME_HOME` | `~/.sunagent/home` | the root of all runtime state (sessions, traces, memory) |
 | `AGENT_RUNTIME_WEBUI_SESSIONS_DIR` | `<home>/sessions` | overrides just the conversation directory |
 | `AGENT_RUNTIME_WORKSPACE` | the working directory | the agent's sandbox (`.outputs/`, `.scripts/`, model-written files) |
 | `AGENT_RUNTIME_MEMORY` | off | set `1` to render the persistent-memory block |

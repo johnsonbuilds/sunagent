@@ -94,13 +94,13 @@ class InstalledLayoutTests(unittest.TestCase):
             # tells storage.runtime_home() it is not in a source checkout.
             site = root_path / "venv" / "lib" / "python3.12" / "site-packages"
             zipfile.ZipFile(_WHEEL).extractall(site)
-            data_home = root_path / "data"
+            fake_home = root_path / "home"
 
             env = {key: value for key, value in os.environ.items()
-                   if key not in {"AGENT_RUNTIME_HOME", "XDG_DATA_HOME",
+                   if key not in {"AGENT_RUNTIME_HOME", "AGENT_RUNTIME_WORKSPACE",
                                   "PYTHONPATH"}}
             env["PYTHONPATH"] = str(site)
-            env["XDG_DATA_HOME"] = str(data_home)
+            env["HOME"] = str(fake_home)
 
             script = (
                 "import json\n"
@@ -120,7 +120,7 @@ class InstalledLayoutTests(unittest.TestCase):
                 [sys.executable, "-m", "agent_runtime.cli", "--help"],
                 cwd=root_path, env=env, capture_output=True, text=True)
 
-        self.assertEqual(report["home"], str(data_home / "sunagent"))
+        self.assertEqual(report["home"], str(fake_home / ".sunagent" / "home"))
         self.assertNotIn("site-packages", report["home"])
         self.assertIn("general-v1", report["ids"])
         self.assertEqual(helped.returncode, 0, helped.stderr)
