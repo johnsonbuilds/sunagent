@@ -42,6 +42,24 @@ FRONTEND_DIR="$ROOT_DIR/webui/frontend"
 # 启动时默认使用的 harness：显式 --harness > 环境变量 > 不指定（webui 侧回落 common-v0）
 DEFAULT_HARNESS="${AGENT_RUNTIME_HARNESS:-}"
 
+# httpx（openai 客户端底层）只接受 http/https 代理；ALL_PROXY 里常见的
+# socks:// 会让模型客户端构造失败，导致每次发消息都 503。启动前丢弃这些值。
+sanitize_proxy_env() {
+  local name value scheme
+  for name in all_proxy ALL_PROXY http_proxy HTTP_PROXY https_proxy HTTPS_PROXY; do
+    value="${!name:-}"
+    [[ -n "$value" ]] || continue
+    scheme="${value%%://*}"
+    case "${scheme,,}" in
+      http|https) ;;
+      *)
+        echo "警告: 忽略不支持的代理变量 $name=$value（仅支持 http/https 代理）" >&2
+        unset "$name"
+        ;;
+    esac
+  done
+}
+
 # 是否安装了 uv
 has_uv() {
   command -v uv >/dev/null 2>&1
@@ -137,9 +155,20 @@ cmd_start() {
     return 1
   fi
 
+
+  sanitize_proxy_env
+
   # 启动前校验 harness 是否存在，失败直接报错而不是静默回落。
   # 校验交给 `webui --harness`（resolve_harness 会扫插件目录）；shell 层的
   # ./harnesses/*.yaml 文件检查会误拒插件自带的 harness。
+  if [[ -n "$harness" ]]; then
+    if [[ ! -f "harnesses/${harness}.yaml" && ! -f "$harness" ]]; then
+      echo "错误: harness '$harness' 不存在（harnesses/${harness}.yaml 或文件路径 $harness）" >&2
+      echo "可用 harness: $(ls harnesses/*.yaml 2>/dev/null | xargs -n1 basename 2>/dev/null | sed 's/\.yaml$//' | tr '\n' ' ')" >&2
+      return 1
+    fi
+  fi
+
 
   # FastAPI 托管的是 Next.js 的静态导出产物；源码改动后先重建。
   if ! cmd_build_frontend; then
