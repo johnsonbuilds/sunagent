@@ -181,6 +181,54 @@ class FileToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([entry["name"] for entry in listing["entries"]], ["sub"])
 
 
+class ExternalPathTests(unittest.IsolatedAsyncioTestCase):
+    """Reads leave the root, edits do not."""
+
+    async def test_read_file_reads_outside_the_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "notes.txt"
+            target.write_text("hello", encoding="utf-8")
+            registry = make_registry(directory)
+
+            read = await registry.execute("read_file", {"path": str(target)})
+
+        self.assertEqual(read["content"], "hello")
+
+    async def test_list_dir_lists_outside_the_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "notes.txt").write_text("hi", encoding="utf-8")
+            registry = make_registry(directory)
+
+            listing = await registry.execute("list_dir", {"path": outside})
+
+        self.assertEqual([entry["name"] for entry in listing["entries"]],
+                         ["notes.txt"])
+
+    async def test_write_file_rejects_an_external_path(self) -> None:
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryDirectory() as outside:
+            registry = make_registry(directory)
+            with self.assertRaisesRegex(ValueError, "escapes the workspace"):
+                await registry.execute("write_file", {
+                    "path": str(Path(outside) / "x.txt"), "content": "x"})
+
+    async def test_edit_file_fails_fast_on_an_external_file(self) -> None:
+        # The path is rejected before the read, so the model sees the real
+        # reason instead of a misleading "cannot read file".
+        with tempfile.TemporaryDirectory() as directory, \
+                tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "a.py"
+            target.write_text("x = 1\n", encoding="utf-8")
+            registry = make_registry(directory)
+
+            with self.assertRaisesRegex(ValueError, "escapes the workspace"):
+                await registry.execute("edit_file", {
+                    "path": str(target), "old_text": "x = 1",
+                    "new_text": "x = 2"})
+
+
 if __name__ == "__main__":
     import sys as _sys
     from pathlib import Path as _Path

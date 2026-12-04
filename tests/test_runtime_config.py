@@ -42,6 +42,9 @@ class RunWiringFieldTests(unittest.TestCase):
         self.assertIsNone(config.memory_dir)
         self.assertEqual(config.skills_dir, "skills")
         self.assertIsNone(config.harness)
+        self.assertIsNone(config.harness_dirs)
+        self.assertIsNone(config.skills_dirs)
+        self.assertTrue(config.allow_external_reads)
 
     def test_env_values_are_picked_up(self) -> None:
         env = {
@@ -51,6 +54,7 @@ class RunWiringFieldTests(unittest.TestCase):
             "AGENT_RUNTIME_MEMORY_DIR": "/mem",
             "AGENT_RUNTIME_SKILLS_DIR": "/skills",
             "AGENT_RUNTIME_HARNESS": "coding-v1",
+            "AGENT_RUNTIME_ALLOW_EXTERNAL_READS": "0",
         }
         with mock.patch.dict(environ, env, clear=True):
             config = RuntimeConfig.from_env()
@@ -58,6 +62,7 @@ class RunWiringFieldTests(unittest.TestCase):
         self.assertEqual(config.workspace_root, "/work")
         self.assertEqual(config.command_guard_mode, "allowlist")
         self.assertTrue(config.memory_enabled)
+        self.assertFalse(config.allow_external_reads)
         self.assertEqual(config.memory_dir, "/mem")
         self.assertEqual(config.skills_dir, "/skills")
         self.assertEqual(config.harness, "coding-v1")

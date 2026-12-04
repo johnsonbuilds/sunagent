@@ -16,7 +16,7 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from agent_runtime.execution.base import Workspace, error_text
+from agent_runtime.execution.base import Workspace, check_writable, error_text
 from agent_runtime.execution.local import LocalWorkspace
 from agent_runtime.tools.edit_match import MatchError, apply_edit
 from agent_runtime.tools.schema_gate import value_problem
@@ -63,6 +63,7 @@ async def apply_patch(path: str, edits: list[dict[str, str]], *,
         raise ValueError("path must be a non-empty string")
     normalized = _validate_edits(edits)
     ws = workspace or LocalWorkspace()
+    check_writable(ws, path)
 
     read = await ws.read_file(path)
     if "error" in read:

@@ -8,7 +8,7 @@ research tooling into a runtime process.
 from __future__ import annotations
 
 import logging
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -49,10 +49,32 @@ from .schema import (
 
 # The manifests live beside the package source, not inside it, so they are also
 # looked up relative to the repository root: the package can run from a
-# directory other than the project root.
+# directory other than the project root.  A wheel ships them inside the
+# package instead (see ``builtin_harnesses_dir``).
 REPO_HARNESSES_DIR = Path(__file__).resolve().parents[3] / "harnesses"
 
 logger = logging.getLogger(__name__)
+
+
+def _packaged_harnesses_dir() -> Path | None:
+    """The manifests shipped inside the installed package, if any."""
+    try:
+        from importlib.resources import files
+
+        root = Path(str(files("agent_runtime") / "harnesses"))
+    except (ImportError, ModuleNotFoundError, TypeError, ValueError):
+        return None
+    return root if root.is_dir() else None
+
+
+def builtin_harnesses_dir() -> Path:
+    """The manifests that ship with the runtime.
+
+    A wheel carries them inside the package; a source checkout keeps them at
+    the repository root, where they are meant to be edited and compared.
+    """
+    packaged = _packaged_harnesses_dir()
+    return packaged if packaged is not None else REPO_HARNESSES_DIR
 
 
 def _positive_int(value: Any, label: str, default: int) -> int:
@@ -68,10 +90,12 @@ def default_harness() -> HarnessSpec:
     """The default harness: ``harnesses/general-v1.yaml``.
 
     Falls back to the built-in neutral genome (baseline-v0) when the manifest is
-    unavailable, e.g. a wheel install without the repo.
+    unavailable, e.g. a wheel install without the repo.  Plugin directories are
+    deliberately not searched: the default is a runtime concept, and this is
+    cached process-wide.
     """
     try:
-        return load_named_harness(DEFAULT_HARNESS_ID)
+        return load_named_harness(DEFAULT_HARNESS_ID, extra_dirs=())
     except HarnessError:
         return BUILTIN_HARNESS
 
@@ -388,47 +412,97 @@ def load_harness(path: str | Path) -> HarnessSpec:
     return spec
 
 
-def manifest_candidates(harness_id: str) -> list[Path]:
-    """Where a harness id may live: the working directory's ``harnesses/``
-    first, then the repository's own ``harnesses/``."""
-    return [Path("harnesses") / f"{harness_id}.yaml",
-            REPO_HARNESSES_DIR / f"{harness_id}.yaml"]
+def _extra_harness_dirs(extra_dirs: Sequence[str | Path] | None) -> list[Path]:
+    """Plugin-contributed harness directories.
+
+    ``None`` means "ask the installed plugins"; ``()`` means "none" (test
+    isolation, or a composition root that already froze the answer).
+    """
+    if extra_dirs is None:
+        from agent_runtime.plugins import collect_plugin_dirs, discover_plugins
+
+        extra_dirs = collect_plugin_dirs(discover_plugins(), "harness_dirs")
+    return [Path(item).expanduser() for item in extra_dirs]
+
+
+def _harness_dirs(extra_dirs: Sequence[str | Path] | None) -> list[Path]:
+    """Every directory a harness lookup scans, in precedence order.
+
+    Local first, then plugin directories, then the built-in manifests, so a
+    local file always overrides a plugin's and a plugin's overrides the
+    runtime's own.  ``harnesses_dir()`` is deliberately not reused here: it
+    falls back to the built-in directory, which would put the built-ins ahead
+    of the plugins whenever there is no local ``harnesses/``.
+
+    Deduplicated on the resolved path: in a source checkout the local
+    ``harnesses/`` *is* the built-in directory, and scanning it twice would
+    parse every manifest twice and print the same path twice in an error.
+    """
+    candidates = [harnesses_dir(), *_extra_harness_dirs(extra_dirs),
+                  builtin_harnesses_dir()]
+    dirs: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in candidates:
+        resolved = candidate.resolve()
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        dirs.append(candidate)
+    return dirs
+
+
+def manifest_candidates(harness_id: str, *,
+                        extra_dirs: Sequence[str | Path] | None = None,
+                        ) -> list[Path]:
+    """Where a harness id may live, in precedence order."""
+    return [directory / f"{harness_id}.yaml"
+            for directory in _harness_dirs(extra_dirs)]
 
 
 def harnesses_dir() -> Path:
-    """The directory a harness listing scans.
+    """The local ``harnesses/`` directory, whether or not it exists.
 
-    Same precedence as :func:`manifest_candidates`: a ``harnesses/`` directory in
-    the working directory wins over the repository's own.
+    It is the first directory a lookup scans; the built-in manifests are
+    appended by :func:`_harness_dirs`, never substituted for it.
     """
-    local = Path("harnesses")
-    return local if local.is_dir() else REPO_HARNESSES_DIR
+    return Path("harnesses")
 
 
-def list_harnesses() -> list[HarnessSpec]:
+def list_harnesses(*, extra_dirs: Sequence[str | Path] | None = None,
+                   ) -> list[HarnessSpec]:
     """Every selectable harness, sorted by id.
 
     Only ``harnesses/*.yaml`` is scanned — never subdirectories — so the archived
     manifests under ``harnesses/archived/`` stay out of the picker.  A manifest
     that fails to load is logged and skipped instead of hiding the rest.
+
+    Directories are scanned in precedence order and deduplicated by ``spec.id``
+    (first one wins), so a local override of a plugin harness does not show up
+    twice in the picker.
     """
-    directory = harnesses_dir()
-    if not directory.is_dir():
-        return []
     specs: list[HarnessSpec] = []
-    for path in sorted(directory.glob("*.yaml")):
-        try:
-            spec = load_harness(path)
-        except HarnessError as exc:
-            logger.warning("harness.list.skipped path=%s error=%s", path, exc)
+    seen: set[str] = set()
+    for directory in _harness_dirs(extra_dirs):
+        if not directory.is_dir():
             continue
-        specs.append(spec)
+        for path in sorted(directory.glob("*.yaml")):
+            try:
+                spec = load_harness(path)
+            except HarnessError as exc:
+                logger.warning("harness.list.skipped path=%s error=%s", path, exc)
+                continue
+            if spec.id in seen:
+                continue
+            seen.add(spec.id)
+            specs.append(spec)
     return sorted(specs, key=lambda spec: spec.id)
 
 
-def load_named_harness(harness_id: str) -> HarnessSpec:
-    """Load a harness by id from the ``harnesses/`` directory."""
-    candidates = manifest_candidates(harness_id)
+def load_named_harness(harness_id: str, *,
+                       extra_dirs: Sequence[str | Path] | None = None,
+                       ) -> HarnessSpec:
+    """Load a harness by id from the ``harnesses/`` directories."""
+    candidates = manifest_candidates(harness_id, extra_dirs=extra_dirs)
     for path in candidates:
         if path.is_file():
             return load_harness(path)
@@ -437,11 +511,13 @@ def load_named_harness(harness_id: str) -> HarnessSpec:
         + " or ".join(str(path) for path in candidates))
 
 
-def resolve_harness(value: str | None) -> HarnessSpec:
+def resolve_harness(value: str | None, *,
+                    extra_dirs: Sequence[str | Path] | None = None,
+                    ) -> HarnessSpec:
     """Resolve a CLI/env harness reference to a spec.
 
-    Accepts a file path or a bare id resolved against ``harnesses/``; falls back
-    to the default harness when nothing is given.
+    Accepts a file path or a bare id resolved against the ``harnesses/``
+    directories; falls back to the default harness when nothing is given.
     """
     if not value:
         return default_harness()
@@ -452,7 +528,7 @@ def resolve_harness(value: str | None) -> HarnessSpec:
     # exists yet fails validation report its own error: wrapping every
     # HarnessError as "not found" sends people looking for a missing file when
     # the real problem is the contents.
-    candidates = manifest_candidates(value)
+    candidates = manifest_candidates(value, extra_dirs=extra_dirs)
     for path in candidates:
         if path.is_file():
             return load_harness(path)

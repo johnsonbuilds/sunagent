@@ -125,13 +125,25 @@ def _parse_skill_file(path: Path, skill_dir: Path) -> Skill:
 
 
 def resolve_skills(names: Sequence[str],
-                   skills_dir: str | Path | None = None) -> list[Skill]:
-    """Resolve skill names to loaded skills; unknown names raise HarnessError."""
+                   skills_dir: str | Path | None = None, *,
+                   extra_dirs: Sequence[str | Path] | None = None,
+                   ) -> list[Skill]:
+    """Resolve skill names to loaded skills; unknown names raise HarnessError.
+
+    ``skills_dir`` is the local directory (``RuntimeConfig.skills_dir``);
+    ``extra_dirs`` are the plugin-contributed ones, searched after it.  ``None``
+    means "ask the installed plugins", ``()`` means "local only".
+    """
     from agent_runtime.harness import HarnessError
 
     if not names:
         return []
     base = Path(skills_dir) if skills_dir is not None else default_skills_dir()
+    if extra_dirs is None:
+        from agent_runtime.plugins import collect_plugin_dirs, discover_plugins
+
+        extra_dirs = collect_plugin_dirs(discover_plugins(), "skills_dirs")
+    dirs = [base, *(Path(item).expanduser() for item in extra_dirs)]
     resolved: list[Skill] = []
     seen: set[str] = set()
     for raw in names:
@@ -141,11 +153,14 @@ def resolve_skills(names: Sequence[str],
         if name in seen:
             continue
         seen.add(name)
-        skill_file = base / name / "SKILL.md"
-        if not skill_file.is_file():
+        skill_file = next((directory / name / "SKILL.md" for directory in dirs
+                           if (directory / name / "SKILL.md").is_file()), None)
+        if skill_file is None:
             raise HarnessError(
-                f"unknown skill: {name!r} (expected {skill_file})")
-        resolved.append(_parse_skill_file(skill_file, base / name))
+                f"unknown skill: {name!r} (expected "
+                + " or ".join(str(directory / name / "SKILL.md")
+                              for directory in dirs) + ")")
+        resolved.append(_parse_skill_file(skill_file, skill_file.parent))
     return resolved
 
 

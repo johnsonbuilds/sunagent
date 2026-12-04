@@ -392,6 +392,81 @@ class HarborChunkedWriteTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("/work/sub/big.py.writetmp", environment.files)
 
 
+class ExternalReadTests(unittest.IsolatedAsyncioTestCase):
+    """Reads may leave the root; writes never do.
+
+    Plugin assets (``skills/``, ``references/``) are installed in
+    ``site-packages``, which is never inside the sandbox, so a strict root
+    would make them unreadable.
+    """
+
+    async def test_absolute_reads_outside_the_root_are_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as root, \
+                tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "notes.txt"
+            target.write_text("hello", encoding="utf-8")
+            workspace = LocalWorkspace(root)
+
+            read = await workspace.read_file(str(target))
+            listing = await workspace.list_dir(outside)
+
+        self.assertEqual(read["content"], "hello")
+        self.assertEqual([entry["name"] for entry in listing["entries"]],
+                         ["notes.txt"])
+
+    async def test_relative_escapes_are_allowed_for_reads(self) -> None:
+        with tempfile.TemporaryDirectory() as parent:
+            root = Path(parent) / "root"
+            root.mkdir()
+            (Path(parent) / "sibling.txt").write_text("hi", encoding="utf-8")
+            workspace = LocalWorkspace(root)
+
+            read = await workspace.read_file("../sibling.txt")
+
+        self.assertEqual(read["content"], "hi")
+
+    async def test_writes_outside_the_root_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as root, \
+                tempfile.TemporaryDirectory() as outside:
+            workspace = LocalWorkspace(root)
+            with self.assertRaisesRegex(ValueError, "escapes the workspace"):
+                await workspace.write_file(str(Path(outside) / "x.txt"), "x")
+
+    async def test_check_writable_rejects_external_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as root, \
+                tempfile.TemporaryDirectory() as outside:
+            workspace = LocalWorkspace(root)
+            with self.assertRaisesRegex(ValueError, "escapes the workspace"):
+                workspace.check_writable(str(Path(outside) / "x.txt"))
+            workspace.check_writable("inside.txt")  # no raise
+
+    async def test_disabling_external_reads_restores_strict_isolation(self) -> None:
+        with tempfile.TemporaryDirectory() as root, \
+                tempfile.TemporaryDirectory() as outside:
+            target = Path(outside) / "notes.txt"
+            target.write_text("hello", encoding="utf-8")
+            workspace = LocalWorkspace(root, allow_external_reads=False)
+
+            with self.assertRaisesRegex(ValueError, "escapes the workspace"):
+                await workspace.read_file(str(target))
+            with self.assertRaisesRegex(ValueError, "escapes the workspace"):
+                await workspace.list_dir(outside)
+
+    async def test_the_switch_comes_from_the_runtime(self) -> None:
+        from agent_runtime.runtime_config import RuntimeConfig
+
+        with tempfile.TemporaryDirectory() as root:
+            runtime = RuntimeConfig(model="m", base_url=None,
+                                    allow_external_reads=False)
+            workspace = LocalWorkspace(root, runtime=runtime)
+
+        self.assertFalse(workspace.allow_external_reads)
+
+    async def test_the_default_is_open(self) -> None:
+        with tempfile.TemporaryDirectory() as root:
+            self.assertTrue(LocalWorkspace(root).allow_external_reads)
+
+
 if __name__ == "__main__":
     import sys as _sys
     from pathlib import Path as _Path

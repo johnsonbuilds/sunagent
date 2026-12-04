@@ -192,6 +192,53 @@ class FindFilesTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(result["truncated"])
 
 
+class ExternalSearchTests(unittest.IsolatedAsyncioTestCase):
+    """Search tools follow the same read-open / write-locked boundary."""
+
+    def _registry(self, root: str, *, allow_external_reads: bool = True):
+        from agent_runtime.execution.local import LocalWorkspace
+        from agent_runtime.tools.tools import create_default_registry
+
+        return create_default_registry(
+            workspace=LocalWorkspace(root,
+                                     allow_external_reads=allow_external_reads),
+            enabled=["grep_search", "find_files"])
+
+    async def test_grep_search_reads_outside_the_root(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root, \
+                tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "a.py").write_text("needle = 1\n",
+                                                 encoding="utf-8")
+            found = await self._registry(root).execute(
+                "grep_search", {"pattern": "needle", "path": outside})
+
+        self.assertEqual(len(found["matches"]), 1)
+        self.assertIn("a.py", found["matches"][0]["path"])
+
+    async def test_find_files_reads_outside_the_root(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root, \
+                tempfile.TemporaryDirectory() as outside:
+            (Path(outside) / "a.py").write_text("x = 1\n", encoding="utf-8")
+            found = await self._registry(root).execute(
+                "find_files", {"pattern": "*.py", "path": outside})
+
+        self.assertIn("a.py", str(found))
+
+    async def test_strict_isolation_rejects_an_external_search_root(self) -> None:
+        import tempfile
+
+        with tempfile.TemporaryDirectory() as root, \
+                tempfile.TemporaryDirectory() as outside:
+            registry = self._registry(root, allow_external_reads=False)
+            with self.assertRaisesRegex(ValueError, "escapes the workspace"):
+                await registry.execute("grep_search",
+                                       {"pattern": "x", "path": outside})
+
+
 if __name__ == "__main__":
     import sys as _sys
     from pathlib import Path as _Path

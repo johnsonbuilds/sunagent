@@ -11,7 +11,7 @@ from typing import Any
 from dotenv import load_dotenv
 
 from .auth import DEFAULT_USER, PASSWORD_ENV, USER_ENV, auth_warning
-from .server import create_app
+from .server import FRONTEND_ROOT, create_app
 
 
 _GRACEFUL_TIMEOUT = 10
@@ -77,6 +77,13 @@ def main() -> None:
         print(f"webui: no authentication ({warning}). Anyone who can reach "
               f"this port can run the agent. Set {USER_ENV}={DEFAULT_USER} "
               f"and {PASSWORD_ENV} in .env to lock it down.",
+              file=sys.stderr)
+    if not (FRONTEND_ROOT / "index.html").is_file():
+        # A wheel / git-tag install carries no build output (it is not
+        # versioned), so say so up front instead of serving a 503 page.
+        print(f"webui: frontend not built ({FRONTEND_ROOT}); the API works, "
+              f"but / serves a build hint. Build it from a source checkout: "
+              f"cd webui/frontend && npm install && npm run build",
               file=sys.stderr)
 
     app = None if args.reload else create_app()
