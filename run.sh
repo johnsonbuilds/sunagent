@@ -16,10 +16,10 @@
 #   ./run.sh harness record <name> <model> [notes]  # 记录一次运行（等价于 uv run python -m agent_runtime.harness record jobs/<name> --model <model> --notes <notes>）
 #   ./run.sh harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]  # 运行 Harbor 任务
 #
-# 启动时指定 harness（任选其一，优先级 CLI > 环境变量 > 默认 common-v0）:
-#   ./run.sh start --harness tb-v4
-#   ./run.sh start --harness code-v6
-#   AGENT_RUNTIME_HARNESS=tb-v4 ./run.sh start
+# 启动时指定 harness（任选其一，优先级 CLI > 环境变量 > 默认 general-v1）:
+#   ./run.sh start --harness coding-v3
+#   ./run.sh start --harness general-v2
+#   AGENT_RUNTIME_HARNESS=coding-v3 ./run.sh start
 #
 # 环境变量（可选）:
 #   AGENT_RUNTIME_WEBUI_HOST  监听地址 (默认 127.0.0.1)
@@ -39,7 +39,7 @@ PID_FILE="$ROOT_DIR/.webui.pid"
 LOG_FILE="$ROOT_DIR/webui.log"
 FRONTEND_DIR="$ROOT_DIR/webui/frontend"
 
-# 启动时默认使用的 harness：显式 --harness > 环境变量 > 不指定（webui 侧回落 common-v0）
+# 启动时默认使用的 harness：显式 --harness > 环境变量 > 不指定（webui 侧回落 general-v1）
 DEFAULT_HARNESS="${AGENT_RUNTIME_HARNESS:-}"
 
 # httpx（openai 客户端底层）只接受 http/https 代理；ALL_PROXY 里常见的
@@ -128,8 +128,8 @@ cmd_start() {
       -h|--help)
         echo "用法: $0 start [--harness <harness>]"
         echo ""
-        echo "  --harness <harness>  harness id（如 tb-v4）或 manifest 路径，省略则用"
-        echo "                       AGENT_RUNTIME_HARNESS，仍省略则用默认 common-v0"
+        echo "  --harness <harness>  harness id（如 coding-v3）或 manifest 路径，省略则用"
+        echo "                       AGENT_RUNTIME_HARNESS，仍省略则用默认 general-v1"
         return 0
         ;;
       *)
@@ -314,8 +314,8 @@ cmd_harness_record() {
 }
 
 # ./run.sh harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]
-# 示例: ./run.sh harbor run --job-name terminal-bench-2-1-tb-v4-deepseekv4.1-flash-1017 --harness tb-v4 --dataset terminal-bench/terminal-bench-2-1 -n 4
-# 默认等价于: uv run python scripts/run_with_image_gc.py --dataset terminal-bench/terminal-bench-2-1 --harness tb-v4 --job-name terminal-bench-2-1-tb-v4-deepseekv4.1-flash-1017 -n 4 --timeout-multiplier 3
+# 示例: ./run.sh harbor run --job-name terminal-bench-2-1-terminal-v1 -n 4
+# 默认等价于: uv run python scripts/run_with_image_gc.py --dataset terminal-bench/terminal-bench-2-1 --harness terminal-v1 -n 4 --timeout-multiplier 3
 cmd_harbor_run() {
   if ! has_uv; then
     echo "错误: 未找到 uv，请先安装 uv (https://github.com/astral-sh/uv)" >&2
@@ -323,7 +323,7 @@ cmd_harbor_run() {
   fi
 
   local dataset="terminal-bench/terminal-bench-2-1"
-  local harness="tb-v4"
+  local harness="terminal-v1"
   local job_name=""
   local n=4
 
@@ -421,8 +421,8 @@ case "$CMD" in
     echo "用法: $0 {start|stop|restart|status|logs|build|harness|harbor}"
     echo ""
     echo "  start [--harness <harness>]    启动 webui（后台运行，启动前构建 Next.js 前端）"
-    echo "    例: $0 start --harness tb-v4"
-    echo "        $0 start --harness harnesses/tb-v4.yaml"
+    echo "    例: $0 start --harness coding-v3"
+    echo "        $0 start --harness harnesses/coding-v3.yaml"
     echo "  stop         停止 webui"
     echo "  restart [--harness <harness>]  重启 webui（参数原样透传给 start）"
     echo "  status       查看运行状态（含 harness）"

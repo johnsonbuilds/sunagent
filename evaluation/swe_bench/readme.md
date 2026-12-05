@@ -17,10 +17,10 @@ done
 ### 2. Run a Single Task (testing)
 
 ```bash
-# Run a single task (using code-v1 harness, includes file editing tools)
+# Run a single task (using coding-v3 harness, includes file editing tools)
 uv run harbor run -p evaluation/swe_bench/dataset-smoke10/astropy__astropy-14309 \
   --agent agent_runtime.integrations.harbor:HarborAgent \
-  --config harnesses/code-v1.yaml -y
+  --config harnesses/coding-v3.yaml -y
 
 # View results
 cat jobs/<job-id>/result.json
@@ -30,13 +30,13 @@ cat jobs/<job-id>/<task-id>/verifier/rewards.json
 ### 3. Run All Tasks
 
 ```bash
-# code-v1 arm (includes run_command, read_file, apply_patch)
-AGENT_RUNTIME_HARNESS=code-v1 uv run harbor run \
+# coding-v3 arm (includes run_command, read_file, apply_patch, write_file)
+AGENT_RUNTIME_HARNESS=coding-v3 uv run harbor run \
   -p evaluation/swe_bench/dataset-smoke10 \
   --agent agent_runtime.integrations.harbor:HarborAgent
 
-# meta-v12 arm (more tools)
-AGENT_RUNTIME_HARNESS=meta-v12 uv run harbor run \
+# general-v1 arm (more tools)
+AGENT_RUNTIME_HARNESS=general-v1 uv run harbor run \
   -p evaluation/swe_bench/dataset-smoke10 \
   --agent agent_runtime.integrations.harbor:HarborAgent
 ```
@@ -47,7 +47,7 @@ AGENT_RUNTIME_HARNESS=meta-v12 uv run harbor run \
 # Run only the first 3 tasks
 uv run harbor run -p evaluation/swe_bench/dataset-smoke10 \
   --agent agent_runtime.integrations.harbor:HarborAgent \
-  --config harnesses/code-v1.yaml -l 3
+  --config harnesses/coding-v3.yaml -l 3
 ```
 
 ### 5. Recommended Workflow: Single Task First, Then Full Run (100 tasks)
@@ -59,13 +59,13 @@ Always run a single trial before a large batch to confirm the verifier can score
 # Single task verification (use a new job-name each time; reusing an old name with changed params will raise lock.json FileExistsError)
 uv run python scripts/run_with_image_gc.py \
   --dataset evaluation/swe_bench/dataset-eval100 \
-  --harness code-v6 --job-name verify-fix2 -n 1 \
+  --harness coding-v3 --job-name verify-fix2 -n 1 \
   -i astropy__astropy-7336
 
 # Confirm rewards.json shows tests actually executed (fail_to_pass_total > 0 and has passes), then run full batch
 uv run python scripts/run_with_image_gc.py \
   --dataset evaluation/swe_bench/dataset-eval100 \
-  --harness code-v6 --job-name eval100-code-v6 -n 4 \
+  --harness coding-v3 --job-name eval100-coding-v3 -n 4 \
   --environment-build-timeout-multiplier 3
 ```
 
@@ -124,18 +124,17 @@ SWE-bench tasks require file editing tools to fix code. The following harnesses 
 
 | Harness | Tools | Use Case |
 |---------|-------|----------|
-| `baseline-v0` | run_command | Read-only analysis |
-| `code-v1` | run_command, read_file, apply_patch | **Recommended** - Code repair |
-| `files-v1` | run_command, write_file, read_file, list_dir | File operations |
-| `meta-v1` | run_command, write_file, read_file, list_dir, edit_file, apply_patch, grep_search, glob_files | Full toolset |
+| `coding-v1` | run_command, read_file, apply_patch, write_file | Code repair without summarization |
+| `coding-v2` | same tools | **Recommended** - code repair with `llm_summary` context |
+| `coding-v3` | same tools | coding-v2 with a sharper completion/authorization prompt |
 
 **Run command examples:**
 ```bash
 # Using environment variable
-AGENT_RUNTIME_HARNESS=code-v1 uv run harbor run ...
+AGENT_RUNTIME_HARNESS=coding-v3 uv run harbor run ...
 
 # Or using --config parameter
-uv run harbor run ... --config harnesses/code-v1.yaml
+uv run harbor run ... --config harnesses/coding-v3.yaml
 ```
 
 ## Notes

@@ -87,14 +87,14 @@ model
 `origin` 是**筛选维度**，不是排除：历史 `diagnosis` / `improvement` run 仍留在
 `runs.jsonl` 里，只是不再产生。
 
-Board 的 append-only 事件流 `workspace/board_events.jsonl` 仍然存在（`task_created`、
+Board 的 append-only 事件流 `state/board_events.jsonl` 仍然存在（`task_created`、
 `task_deleted`、`status_changed`、`comment_added`、`run_claimed`、`run_requeued`、
 `run_finished`），但**观测页不再读它**：看板生命周期是工作流指标。
 
 ### 2.4 存储：纯文件 + 内存索引
 
 ```
-runtime_home/  (默认 workspace/)
+$SUNAGENT_ROOT/state/  (默认 ~/.sunagent/state/)
 ├── traces/run-*.jsonl                # 权威，完整可回放
 ├── sessions/*.json                   # 权威
 ├── board.json                        # 当前状态权威

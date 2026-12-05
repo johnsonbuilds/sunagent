@@ -52,22 +52,21 @@ field always does.
 
 ```bash
 # CLI
-python run_agent.py --harness baseline-v0 "list the files"
+python run_agent.py --harness general-v1 "list the files"
 
 # or by manifest path
-python run_agent.py --harness harnesses/baseline-v0.yaml
+python run_agent.py --harness harnesses/general-v1.yaml
 
 # Harbor / Terminal-Bench (read by the HarborAgent adapter)
-export AGENT_RUNTIME_HARNESS=baseline-v0
+export AGENT_RUNTIME_HARNESS=terminal-v1
 ```
 
-Unset means the default harness (`common-v0`), loaded from
-`harnesses/common-v0.yaml`: the generic task base that fits code,
+Unset means the default harness (`general-v1`), loaded from
+`harnesses/general-v1.yaml`: the generic task base that fits code,
 analysis, lookup and chat tasks alike. The built-in genome
-(`BUILTIN_HARNESS`, the dataclass defaults) mirrors
-`harnesses/baseline-v0.yaml` and is only the fallback used when no
-manifest can be found; a test keeps the built-in genome and the
-baseline manifest in sync.
+(`BUILTIN_HARNESS`, the dataclass defaults) keeps the neutral
+`baseline-v0` id and is only the fallback used when no manifest can be
+found.
 
 Every run's trace now leads with a harness header (the first JSONL
 line), so any trace file can always be traced back to the exact genome

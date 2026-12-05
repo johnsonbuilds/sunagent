@@ -10,12 +10,12 @@ Usage:
     # Local dataset directory (passed to harbor as -p):
     uv run python scripts/run_with_image_gc.py \
         --dataset evaluation/swe_bench/dataset-smoke10 \
-        --harness code-v6 --job-name my-run-01 -n 4
+        --harness coding-v3 --job-name my-run-01 -n 4
 
     # Registry dataset (passed to harbor as -d, e.g. terminal-bench-2):
     uv run python scripts/run_with_image_gc.py \
         --dataset terminal-bench/terminal-bench-2 \
-        --harness meta-v10 --job-name tb2-run -n 4
+        --harness terminal-v1 --job-name tb2-run -n 4
 
 Only stdlib is used. Exit code mirrors the harbor process.
 """
@@ -146,8 +146,8 @@ def main() -> int:
                         help="Harbor dataset: a local path (-p) or a "
                              "registry name like "
                              "'terminal-bench/terminal-bench-2' (-d)")
-    parser.add_argument("--harness", default="code-v6",
-                        help="AGENT_RUNTIME_HARNESS value (default: code-v6)")
+    parser.add_argument("--harness", default="general-v1",
+                        help="AGENT_RUNTIME_HARNESS value (default: general-v1)")
     parser.add_argument("--job-name", default=None,
                         help="Harbor --job-name (default: let harbor decide, "
                              "job dir is auto-detected)")

@@ -50,13 +50,13 @@ Run one prompt, or omit it for interactive mode:
 
 ```bash
 uv run agent "List the files in the current directory"
-uv run agent --harness tb-v8 "Fix the failing test"
+uv run agent --harness coding-v2 "Fix the failing test"
 uv run agent --trace ~/.sunagent/state/traces/demo.jsonl "Inspect the repo"
 ```
 
 `agent` is the installed console script (`agent_runtime.cli`);
 `uv run python run_agent.py` still works from a checkout as a shim.
-Without `--harness`, the runtime uses `AGENT_RUNTIME_HARNESS`, then `common-v0`.
+Without `--harness`, the runtime uses `AGENT_RUNTIME_HARNESS`, then `general-v1`.
 
 ### File tool boundary
 
@@ -122,8 +122,8 @@ uv run python -m agent_runtime.harness report    # scores and deltas
 Example derivation:
 
 ```bash
-uv run python -m agent_runtime.harness derive code-v17 \
-  --from code-v16 \
+uv run python -m agent_runtime.harness derive general-v4 \
+  --from general-v3 \
   --mutation "raise max_iterations for long tasks" \
   --reason "smoke runs hit the iteration cap" \
   --set control.max_iterations=160
@@ -149,7 +149,7 @@ Scripts are saved under `.scripts/`; long observations spill to `.outputs/`.
 
 ## Context, Memory, Skills
 
-Context strategies are `full_history`, `compact_observations` (deterministic folding over budget), and `llm_summary` (structured LLM snapshot plus a verbatim recent tail). Set `AGENT_RUNTIME_MEMORY=1` to inject a `memory/` listing; the agent maintains it with file tools. The directory lives inside the agent sandbox (`<SUNAGENT_ROOT>/workspace/memory`), which is the only root the write lock allows, so the prompt spells every path relative to the sandbox and the model can keep writing there. A harness declaring `skills: [name]` loads `skills/<name>/SKILL.md` (relative to the process working directory by default; `AGENT_RUNTIME_SKILLS_DIR` overrides the directory). Each skill needs front-matter `name` and `version`, and its core body is capped at 4000 characters: put longer material in `skills/<name>/references/` and point to it from `SKILL.md`. The injected block declares playbook boundaries, versions, directories and precedence. No skills ship with the repo today.
+Context strategies are `full_history`, `compact_observations` (deterministic folding over budget), `llm_summary` (structured LLM snapshot plus a verbatim recent tail), and `turn_fold` (fold completed tool rounds in place). Set `AGENT_RUNTIME_MEMORY=1` to inject a `memory/` listing; the agent maintains it with file tools. The directory lives inside the agent sandbox (`<SUNAGENT_ROOT>/workspace/memory`), which is the only root the write lock allows, so the prompt spells every path relative to the sandbox and the model can keep writing there. A harness declaring `skills: [name]` loads `skills/<name>/SKILL.md` (relative to the process working directory by default; `AGENT_RUNTIME_SKILLS_DIR` overrides the directory). Each skill needs front-matter `name` and `version`, and its core body is capped at 4000 characters: put longer material in `skills/<name>/references/` and point to it from `SKILL.md`. The injected block declares playbook boundaries, versions, directories and precedence. No skills ship with the repo today.
 
 ## Where it writes
 
@@ -169,7 +169,7 @@ The model can read `state/` but never write it, so traces and audit logs stay ev
 |---|---|---|
 | `LLM_API_KEY` / `LLM_BASE_URL` / `MODEL_ID` | — | provider connection |
 | `AGENT_RUNTIME_MODEL_CATALOG` | `./model.json` | per-model endpoints for the Web UI picker |
-| `AGENT_RUNTIME_HARNESS` | `common-v0` | default harness |
+| `AGENT_RUNTIME_HARNESS` | `general-v1` | default harness |
 | `SUNAGENT_ROOT` | `~/.sunagent` | the runtime root: `workspace/` (agent sandbox) + `state/` (sessions, traces, metrics, board) |
 | `AGENT_RUNTIME_STREAM` | `1` | set `0` to disable streaming |
 | `AGENT_RUNTIME_COMMAND_GUARD` | `blocklist` | `off`, `blocklist`, or `allowlist` |
@@ -226,7 +226,7 @@ For longer runs, use the image-GC wrapper:
 ```bash
 uv run python scripts/run_with_image_gc.py \
   --dataset terminal-bench/terminal-bench-2-1 \
-  --harness tb-v8 --job-name tb2-1-tb-v8 -n 4 --timeout-multiplier 3
+  --harness terminal-v1 --job-name tb2-1-terminal-v1 -n 4 --timeout-multiplier 3
 ```
 
 Then archive and compare:

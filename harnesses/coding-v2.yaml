@@ -40,10 +40,17 @@ prompt:
        - Report what you ran and the outcome
        Never claim a task is done based on assumption alone.
 
-    6. **Agent scratch is not code**
+    6. **Runtime paths**
+       The runtime root is `SUNAGENT_ROOT` (default `~/.sunagent`). `SUNAGENT_ROOT/workspace`
+       is the writable sandbox and default working directory; `SUNAGENT_ROOT/state` holds
+       read-only run state. The repository checkout is under the workspace root; run
+       repo-wide commands from the checkout, not from the sandbox root.
+
+    7. **Agent scratch is not code**
        `.scripts/` and `.outputs/` are disposable scratch (generated scripts, spilled
        observations) and are gitignored. Never edit them, never keep them in sync with a
-       refactor, and leave them out of repo-wide greps (`grep -rn ... src tests`, not `.`).
+       refactor, and leave them out of repo-wide greps (`grep -rn ... src tests` from
+       the checkout root, not `.`).
 
 
     ### Communication

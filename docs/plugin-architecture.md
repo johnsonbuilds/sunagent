@@ -283,7 +283,7 @@ def plugin_dir(name: str) -> Path:
 推论（插件侧必须遵守）：
 
 - 包内 `references/` 是**只读默认模板**：模型可以读，不能改；
-- 可变覆盖（选择器、话术）落到 `plugin_dir("browser")`（runtime home 下，模型不可写）
+- 可变覆盖（选择器、话术）落到 `plugin_dir("browser")`（`state/` 下，模型不可写）
   或显式配置目录，由插件代码读取，**不靠模型改包内文件**；
 - 若部署时设 `AGENT_RUNTIME_ALLOW_EXTERNAL_READS=0`，包内 `references/` 重新不可读，
   此时插件必须把 skill 必需内容内联进 `SKILL.md`（≤4000 字符）或复制到 workspace。
@@ -776,7 +776,7 @@ agent sandbox（`<root>/workspace`）。独立安装态下 runtime root 是用�
 
 “读放开”是**可用性**选择，不是安全边界：
 
-- 写仍然锁在 `workspace.root`，审计日志 / memory 仍在 runtime home（模型不可写）；
+- 写仍然锁在 `workspace.root`；审计日志 / 插件数据在 `state/`（模型不可写），memory 在 sandbox 内（`workspace/memory/`，模型可写）；
 - 读放开后，模型能读到宿主机上进程可读的任何文件（包括 `.env`、`~/.ssh` 等），
   这是有意的取舍：插件资产在 `site-packages` 里，不放开就读不到；
 - 对外部署 / 只读场景必须显式设 `AGENT_RUNTIME_ALLOW_EXTERNAL_READS=0`，

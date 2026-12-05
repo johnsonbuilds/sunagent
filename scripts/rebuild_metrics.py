@@ -124,9 +124,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--traces", type=Path, default=None,
-                        help="trace directory (default: <home>/traces)")
+                        help="trace directory (default: <SUNAGENT_ROOT>/state/traces)")
     parser.add_argument("--metrics", type=Path, default=None,
-                        help="index to write (default: <home>/metrics/runs.jsonl)")
+                        help="index to write (default: <SUNAGENT_ROOT>/state/metrics/runs.jsonl)")
     parser.add_argument("--write", action="store_true",
                         help="replace the index; without it this is a dry run")
     parser.add_argument("--keep-existing", action="store_true",

@@ -6,8 +6,8 @@ task that created it.  The only link is an optional ``session_id`` on a
 task, resolved through :class:`webui.sessions.SessionStore` when a
 snapshot is rendered.
 
-Everything is stored in one JSON document under the runtime home
-(``workspace/board.json`` by default).  The file is small, a single user
+Everything is stored in one JSON document under the runtime state directory
+(``state/board.json`` under ``SUNAGENT_ROOT``).  The file is small, a single user
 edits it at a time, and moves need whole-column consistency, so one
 atomic snapshot is simpler and safer than one file per task.
 """
@@ -468,7 +468,7 @@ class BoardStore:
     """Load, mutate, and persist the single web UI board."""
 
     def __init__(self, root: Path | None = None) -> None:
-        # ``root`` is the runtime home; tests pass a temporary directory.
+        # ``root`` is the runtime state directory; tests pass a temporary directory.
         # Without one, the shared storage helper decides the location.
         if root is None:
             self._path = storage.board_path()

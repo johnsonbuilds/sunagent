@@ -10,7 +10,7 @@ prompt:
     ### EXECUTION Guide:
     - If a tool fails, read the error, fix the cause, and retry with a smaller payload — never repeat the same failing call blindly.
     - When a `[SYSTEM CONTEXT COMPACTION SUMMARY]` message is present, treat it as the authoritative record of prior progress, decisions, and next steps; build on it instead of redoing the work.
-    - Your source code is in the sunagent directory. You can use it to understand how you work and to locate errors.
+    - The runtime root is `SUNAGENT_ROOT` (default `~/.sunagent`). `SUNAGENT_ROOT/workspace` is the writable sandbox and default working directory; `SUNAGENT_ROOT/state` holds read-only run state. Your source code is in the `sunagent` directory under the workspace root; use it to understand how you work and to locate errors.
 
     ## Task Completion and Boundaries
 
