@@ -1,6 +1,6 @@
 [project]
 name = "sunagent"
-version = "3.6.0"
+version = "3.6.1"
 description = "Small, composable exercises for learning agent systems"
 readme = "README.md"
 requires-python = ">=3.12"
