@@ -150,8 +150,10 @@
 .files-repo-picker {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
   color: var(--muted);
 }
 
@@ -162,19 +164,26 @@
 }
 
 .files-repo-picker select {
-  max-width: 260px;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  border: none;
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: var(--label-size);
+  font-family: var(--font-mono);
+  font-size: var(--meta-size);
+  line-height: 16px;
   cursor: pointer;
 }
 
-.files-repo-picker select:hover { border-color: var(--border-strong); }
+.files-repo-picker select:hover { color: var(--accent-strong); }
+
+.files-repo-picker select:focus-visible {
+  border-radius: var(--radius-sm);
+  outline: 1px solid var(--accent);
+  outline-offset: 2px;
+}
 
 .files-repo-picker select:disabled {
   opacity: 0.6;

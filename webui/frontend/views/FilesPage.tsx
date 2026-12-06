@@ -9,6 +9,7 @@ import FilesTabs, { type FilesTabId } from "@/components/files/FilesTabs";
 import FilesToolbar from "@/components/files/FilesToolbar";
 import FileTree from "@/components/files/FileTree";
 import FilePreview from "@/components/files/FilePreview";
+import RepoPicker from "@/components/files/RepoPicker";
 import { useShell } from "@/components/shell/AppShell";
 import {
   ancestorDirs,
@@ -221,6 +222,9 @@ export default function FilesPage() {
     const data = repos.data;
     if (!data) return;
     const available = data.repos;
+    // No repositories and no selection: nothing to derive, and re-running
+    // on every file click would only clear the changes tree state.
+    if (available.length === 0 && repo === null) return;
     if (repo !== null && available.some((item) => item.path === repo)) {
       return;
     }
@@ -445,9 +449,6 @@ export default function FilesPage() {
         <FilesToolbar
           root={summary?.root ?? null}
           tab={tab}
-          repos={repoList}
-          repo={repo}
-          reposLoading={repos.loading && !repos.data}
           refreshing={
             tab === "files"
               ? tree.dirs[""]?.status === "loading"
@@ -455,7 +456,6 @@ export default function FilesPage() {
           }
           includeIgnored={includeIgnored}
           hiddenIgnored={hiddenIgnored}
-          onSelectRepo={selectRepo}
           onRefresh={refresh}
           onToggleIgnored={toggleIgnored}
           onExpandAll={() => setChangeExpanded(changeTreeDirs(changeNodes))}
@@ -494,20 +494,35 @@ export default function FilesPage() {
                 </div>
               ) : (
                 <>
-                  {summary ? (
+                  {summary || hasRepos ? (
                     <div className="files-changes-summary">
-                      <span className="files-summary-branch">
-                        <BranchIcon />
-                        {summary.is_git
-                          ? summary.branch ?? "—"
-                          : t(hasRepos ? "filesSelectRepo" : "filesNoRepos")}
-                      </span>
-                      {summary.is_git ? (
-                        <span className="files-summary-counts">
-                          {summary.counts.total} · {t("filesTabChanges")}
-                        </span>
-                      ) : null}
-                      {summary.ahead || summary.behind ? (
+                      {hasRepos ? (
+                        <RepoPicker
+                          repos={repoList}
+                          value={repo}
+                          loading={repos.loading && !repos.data}
+                          liveCount={
+                            summary?.is_git ? summary.counts.total : null
+                          }
+                          changesLabel={t("filesTabChanges")}
+                          onChange={selectRepo}
+                        />
+                      ) : (
+                        <>
+                          <span className="files-summary-branch">
+                            <BranchIcon />
+                            {summary?.is_git
+                              ? summary.branch ?? "—"
+                              : t("filesNoRepos")}
+                          </span>
+                          {summary?.is_git ? (
+                            <span className="files-summary-counts">
+                              {summary.counts.total} · {t("filesTabChanges")}
+                            </span>
+                          ) : null}
+                        </>
+                      )}
+                      {summary?.ahead || summary?.behind ? (
                         <span className="files-summary-upstream">
                           {t("filesAheadBehind", {
                             ahead: summary.ahead,

@@ -448,15 +448,21 @@ def create_app(store=None, board=None, *, workspace: WorkspaceBrowser | None = N
       [文件]  [变更 3]
     </div>
     <div class="files-actions">
-      <span class="files-root">workspace</span>              ← 文件 tab
-      <select class="files-repo-picker">alpha · main · 3</select>  ← 变更 tab
+      <span class="files-root">workspace</span>
       <button 刷新 />
       <toggle 显示忽略文件 />        ← 仅文件 tab
     </div>
   </header>
 
   <div class="files-body">           ← flex:1; min-height:0
-    <aside class="files-tree-pane">  文件树 / 变更树 </aside>
+    <aside class="files-tree-pane">
+      <div class="files-changes-summary">          ← 仅变更 tab
+        <select class="files-repo-picker">alpha · master · 3 · Changes</select>
+        <span class="files-summary-upstream">…</span>
+        <span class="files-summary-time">12:00</span>   ← margin-left:auto
+      </div>
+      文件树 / 变更树
+    </aside>
     <section class="files-view-pane"> 预览 / diff / 空态 </section>
   </div>
 </div>
@@ -525,7 +531,8 @@ def create_app(store=None, board=None, *, workspace: WorkspaceBrowser | None = N
 
 ### 6.5 变更 tab 交互
 
-- 顶部仓库选择器：`名称 · 分支 · 变更数`；切换仓库清空当前 diff 并重拉 changes。
+- 摘要行仓库选择器：`名称 · 分支 · 变更数 · Changes`，与时间同一行、时间靠右；
+  切换仓库清空当前 diff 并重拉 changes。
 - 默认仓库优先级：URL `?repo=` → 当前查看文件所属仓库 → localStorage 上次选择 →
   唯一仓库 → 有变更的仓库 → 第一个。选择器/URL 的显式选择会钉住，切 tab 不被文件上下文抢走。
 - `changes` 返回扁平 entries（workspace 相对路径），前端 `buildChangeTree()` 按路径分组；
@@ -936,8 +943,10 @@ untracked。现在改为 `_has_head(repo)`。
 
 ### 13.3 前端
 
-**选择器**：变更 tab 工具栏的 `RepoPicker`，显示 `名称 · 分支 · 变更数`。
-没有仓库时显示可点击的仓库列表；完全没有仓库时显示「未发现 git 仓库」。
+**选择器**：变更 tab 摘要行的 `RepoPicker`，与变更计数、时间同一行；选项显示
+`名称 · 分支 · 变更数 · Changes`，时间用 `margin-left:auto` 靠右。工具栏只保留
+展开/折叠/刷新，窄屏不会再被选择器挤成两行。没有仓库时显示可点击的仓库列表；
+完全没有仓库时显示「未发现 git 仓库」。
 
 **默认仓库优先级**：
 

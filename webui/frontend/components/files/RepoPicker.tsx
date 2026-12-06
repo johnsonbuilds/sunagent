@@ -1,29 +1,34 @@
 "use client";
 
-import { BranchIcon } from "@/components/Icons";
 import { useI18n } from "@/lib/i18n";
 import type { WorkspaceRepo } from "@/lib/types";
-
-function optionLabel(repo: WorkspaceRepo): string {
-  const branch = repo.branch ?? "—";
-  return `${repo.name} · ${branch} · ${repo.counts.total}`;
-}
 
 export default function RepoPicker({
   repos,
   value,
   loading,
+  liveCount,
+  changesLabel,
   onChange,
 }: {
   repos: WorkspaceRepo[];
   value: string | null;
   loading: boolean;
+  liveCount: number | null;
+  changesLabel: string;
   onChange: (repo: string) => void;
 }) {
   const { t } = useI18n();
+  const label = (repo: WorkspaceRepo) => {
+    const count =
+      repo.path === value && liveCount !== null
+        ? liveCount
+        : repo.counts.total;
+    return `${repo.name} · ${repo.branch ?? "—"} · ${count} · ${changesLabel}`;
+  };
+
   return (
     <label className="files-repo-picker">
-      <BranchIcon />
       <select
         aria-label={t("filesRepoLabel")}
         value={value ?? ""}
@@ -32,7 +37,7 @@ export default function RepoPicker({
       >
         {repos.map((repo) => (
           <option key={repo.path} value={repo.path}>
-            {optionLabel(repo)}
+            {label(repo)}
           </option>
         ))}
       </select>
