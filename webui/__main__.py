@@ -58,9 +58,14 @@ def main() -> None:
         # reloader child builds the app itself and inherits the environment.
         os.environ["AGENT_RUNTIME_HARNESS"] = args.harness
         # Fail fast with a clear error instead of booting with a fallback.
+        # Resolve through the same composition root as the app: a plugin
+        # harness lives in a directory the plugin declares, so validating
+        # with ``extra_dirs=None`` would only work by accident.
         from agent_runtime.harness import HarnessError, resolve_harness
+        from agent_runtime.plugins import resolve_runtime_config
         try:
-            resolve_harness(args.harness)
+            runtime = resolve_runtime_config()
+            resolve_harness(args.harness, extra_dirs=runtime.harness_dirs)
         except HarnessError as exc:
             parser.error(str(exc))
 
