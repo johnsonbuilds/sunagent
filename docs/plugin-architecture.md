@@ -1,6 +1,6 @@
 # 插件化架构：公开 runtime + 私有插件（2026-12-03）
 
-状态：方案已认可，**步骤 1–4 已实施**（2026-12-03）。2026-12-03 评审后修订：新增 §5.4 / §8.6（读放开 + 写锁定 workspace）、
+状态：方案已认可，**步骤 1–4 已实施**（2026-12-03；版本随后演进到 **3.6.1**）。2026-12-03 评审后修订：新增 §5.4 / §8.6（读放开 + 写锁定 workspace）、
 §7.1（插件内 playbook 约束）、§12（P0/P1 待修项），并收紧 §5.1 / §6.2 / §8.4 / §8.5 的契约。
 
 > 实施记录（分支 `feat/plugin-seam`，off `main`）：
@@ -14,17 +14,20 @@
 >   `edit_file` / `apply_patch` 前置 fail-fast。
 > - 步骤 4：`agent_runtime/plugins.py`、`storage.plugin_dir()`、harness / skills 多目录、`resolve_runtime_config()`，
 >   `version = "3.5.0"`。
+> - 版本演进：`SUNAGENT_ROOT` 单根布局（`state/` + `workspace/`）把版本推进到 **3.6.1**
+>   （见 `docs/sunagent-root-layout-change.md`）。本文的契约与实现记录仍以 3.5.0 为基线；
+>   3.6.x 只改了路径派生，未改插件接缝。
 > - 步骤 5–7（私有 repo `sunagent-browser`）不在本仓范围。
 > - 本文档原先只存在于 `feat/browser-tool`，已 cherry-pick 到本分支，以免该分支退役后丢失。
 
 范围：如何把 `feat/browser-tool` 的 browser 能力从公开 runtime 中拆出，做成可插拔的私有插件。
 本文只定架构与契约，不含具体代码实现。
-相关：`docs/social-automation-layering-plan.md`（browser 的 tool / skill / memory 分层）、
-`docs/runtime-config-vs-harness-and-turn-assembly-1126.md`（`RuntimeConfig` 契约）。
+相关：私有 repo 的 `docs/social-automation-layering-plan.md`（browser 的 tool / skill / memory 分层，
+含站点策略，不在本仓）、`docs/runtime-config-vs-harness-and-turn-assembly-1126.md`（`RuntimeConfig` 契约）。
 
-> 发布注意：本文含私有插件的名字（`sunagent-browser`、`social-v1`、`x-playbook` 等），
-> 但不含选择器 / 话术 / 站点策略。如果公开 repo 连"存在 browser 插件"都不想暴露，
-> 发布前把 §3.2 / §7 的具体名字替换为"私有插件资产"。
+> 发布注意：§3.2 / §7 的私有资产名已按本说明替换为"私有插件资产"；其余章节仍以
+> browser 插件为例说明架构，但不含选择器 / 话术 / 站点策略。私有分层设计文档
+> （含站点策略）只在私库维护，公开仓不保留副本。
 
 ---
 
@@ -116,14 +119,13 @@
 
 | 资产 | 说明 |
 |---|---|
-| `src/agent_runtime/browser/`（`__init__` / `cdp` / `errors` / `intent` / `session` / `steps`） | browser 机制 |
-| `src/agent_runtime/tools/browser.py` | `ToolSpec` 绑定 |
-| `harnesses/social-v1.yaml` | 站点策略 |
-| `skills/x-playbook/`、`skills/linkedin-playbook/` | 站点知识 |
-| `scripts/browser_login.py`、`browser_smoke.py`、`check_playbooks.py` | 运维脚本（改为 `[project.scripts]` 命令，见 §7.1） |
-| `tests/browser/`、`tests/tools/test_browser.py`、`tests/test_browser_login.py`、`tests/test_check_playbooks.py`、`tests/integration/test_browser_live.py` | browser 测试 |
-| `docs/social-automation-layering-plan.md` | 含站点策略 |
-| `pyproject.toml` 的 `websockets>=13` | 只有 browser 用 |
+| 私有插件代码（browser 机制、`ToolSpec` 绑定） | 私有插件资产 |
+| 私有 harness（站点策略） | 私有插件资产 |
+| 私有 skills（站点知识） | 私有插件资产 |
+| 私有运维脚本（改为 `[project.scripts]` 命令，见 §7.1） | 私有插件资产 |
+| 私有插件测试 | 私有插件资产 |
+| 私有分层设计文档（含站点策略） | 私有插件资产 |
+| `pyproject.toml` 的 `websockets>=13` | 只有私有插件用 |
 
 ### 3.3 通用改进，不属于 browser
 
@@ -412,30 +414,29 @@ entry points 的 runtime 侧代码约 20 行（`discover_plugins()` + 一个 `Pl
 
 | 内容 | 去向 | 理由 |
 |---|---|---|
-| `browser/` 包、`tools/browser.py` | 私有插件 | 需要 Python 代码、私有 |
-| `harnesses/social-v1.yaml` | 私有插件 | 站点策略，私有 |
-| `skills/x-playbook`、`linkedin-playbook` | 私有插件 | 站点知识，私有 |
-| `scripts/browser_*`、`check_playbooks.py` | 私有插件 | 运维脚本 |
-| `tests/browser/*`、browser 相关测试 | 私有插件 | 跟着代码走 |
-| `websockets` 依赖 | 私有插件 `pyproject.toml` | 只有 browser 用 |
-| `storage.social_dir` / `browser_audit_path` | 私有插件（用 `plugin_dir`） | browser 专属路径 |
-| `docs/social-automation-layering-plan.md` | 私有插件 | 含站点策略 |
+| 私有插件代码（browser 机制、`ToolSpec` 绑定） | 私有插件 | 需要 Python 代码、私有 |
+| 私有 harness（站点策略） | 私有插件 | 站点策略，私有 |
+| 私有 skills（站点知识） | 私有插件 | 站点知识，私有 |
+| 私有运维脚本 | 私有插件 | 运维脚本 |
+| 私有插件测试 | 私有插件 | 跟着代码走 |
+| `websockets` 依赖 | 私有插件 `pyproject.toml` | 只有私有插件用 |
+| 私有插件专属 storage 路径 | 私有插件（用 `plugin_dir`） | 私有插件专属路径 |
+| 私有分层设计文档（含站点策略） | 私有插件 | 含站点策略 |
 | **核心工具**（files / shell / search / patch / code） | **留在 runtime** | 稳定核心，不是插件 |
 | **harness 引擎、context 策略、providers、channels** | **留在 runtime** | 稳定核心 |
-| `run.sh` 代理清理、`webui/server.py` 错误信息 | **留在 runtime** | 通用改进，不是 browser 专属 |
+| `run.sh` 代理清理、`webui/server.py` 错误信息 | **留在 runtime** | 通用改进，不是私有插件专属 |
 
 关键判断：**harness 和 skill 已经是"数据插件"了**，不需要再包一层 Python 插件框架。
 Python 插件只贡献"代码"（`ToolSpec`）和"数据目录"（harness / skills）。
 
 ### 7.1 插件内 playbook 的约束
 
-两个 playbook（`x-playbook` / `linkedin-playbook`）现在硬编码了两类**原仓布局 / 可写包文件**
-假设，拆包后会直接失效，必须同步改写：
+私有 playbook 现在硬编码了两类**原仓布局 / 可写包文件**假设，拆包后会直接失效，必须同步改写：
 
 | 现状 | 问题 | 改写为 |
 |---|---|---|
-| `python3 scripts/browser_login.py --clone` | 拆包后 `sunagent` 工作目录下没有该脚本 | `sunagent-browser-login --clone`（`[project.scripts]` 暴露，见 §6.1） |
-| “选择器失效时直接改 `references/selectors.json` 和 `SKILL.md`” | 包目录在 `site-packages` 下只读，且写操作锁在 workspace 内 | 只描述“如何报告失效”；可变覆盖由插件代码从 `plugin_dir("browser")` 读取 |
+| `python3 scripts/<私有脚本> --clone` | 拆包后 `sunagent` 工作目录下没有该脚本 | 私有插件用 `[project.scripts]` 暴露的命令（见 §6.1） |
+| “选择器失效时直接改 `references/<私有文件>` 和 `SKILL.md`” | 包目录在 `site-packages` 下只读，且写操作锁在 workspace 内 | 只描述“如何报告失效”；可变覆盖由插件代码从 `plugin_dir("<插件名>")` 读取 |
 
 其他约束：
 
@@ -643,7 +644,8 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
    - `main` 上本来就没有 `browser`，所以**不需要移除** `builtin_tool_specs()` /
      `BUILTIN_TOOLS` 里的 `browser`；`browser` 的注册由 B 的 `BrowserPlugin` 提供；
    - 加 fake plugin 测试（monkeypatch `entry_points`），验证发现、过滤、失败隔离、重名策略；
-   - `main` 的 `pyproject.toml` 改为 `3.5.0`；
+   - `main` 的 `pyproject.toml` 改为 `3.5.0`（后续 3.6.1 只调整了 `SUNAGENT_ROOT` 路径派生，
+     见 `docs/sunagent-root-layout-change.md`）；
    - 此时公开 runtime 测试全绿，但还没有 browser。
 5. **新建私有 repo `sunagent-browser`**：从 `feat/browser-tool` 的 `d8e5d43` 复制 §7 的
    browser 资产（保留 provenance：初始 commit 写 "import browser from sunagent@d8e5d43"），
@@ -749,7 +751,7 @@ agent sandbox（`<root>/workspace`）。独立安装态下 runtime root 是用�
 - 私有 repo 不要放 runtime 的 fork，只放 browser 专属代码；
 - 公开 repo 的 `pyproject.toml` 不得出现 `sunagent-browser`（包括
   `optional-dependencies`）；
-- `docs/social-automation-layering-plan.md` 搬走私库（含站点策略）；
+- 私有分层设计文档（含站点策略）只在私库，公开仓不保留副本；
 - 私有 repo 的 CI 固定公开 runtime 的 tag，升级时显式 bump；
 - 公开 repo 的测试不得依赖私有包。
 

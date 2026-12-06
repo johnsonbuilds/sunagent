@@ -197,9 +197,9 @@ SUNAGENT_ROOT/                    ← 唯一配置项（默认 ~/.sunagent）
 | `docs/user-facing-events-and-cli-renderer.md` | 若提到 `--trace workspace/traces/...` 示例 |
 | `.env.example` | 三个变量 → 一个 `SUNAGENT_ROOT` |
 
-**不在本次范围**：`docs/social-automation-layering-plan.md` 里的
-`~/.local/share/sunagent/browser-profile` 也是旧路径，但按 §11.4 这份文档要搬去私库，
-所以不在这里改——搬的时候顺手改。
+**不在本次范围**：私有分层设计文档（`social-automation-layering-plan.md`，已移至私库）
+里的 `~/.local/share/sunagent/browser-profile` 也是旧路径，但按 §11.4 这份文档只在私库维护，
+所以不在这里改——在私库改。
 
 ---
 
