@@ -741,10 +741,17 @@ def create_app(store: SessionStore | None = None,
         except WorkspaceError as exc:
             raise _workspace_http_error(exc) from exc
 
-    @app.get("/api/workspace/changes")
-    async def workspace_changes() -> dict[str, Any]:
+    @app.get("/api/workspace/repos")
+    async def workspace_repos() -> dict[str, Any]:
         try:
-            return await asyncio.to_thread(browser.changes)
+            return await asyncio.to_thread(browser.discover_repos)
+        except WorkspaceError as exc:
+            raise _workspace_http_error(exc) from exc
+
+    @app.get("/api/workspace/changes")
+    async def workspace_changes(repo: str | None = None) -> dict[str, Any]:
+        try:
+            return await asyncio.to_thread(browser.changes, repo)
         except WorkspaceError as exc:
             raise _workspace_http_error(exc) from exc
 

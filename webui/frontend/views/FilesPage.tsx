@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { BranchIcon } from "@/components/Icons";
 import ChangesTree from "@/components/files/ChangesTree";
@@ -16,28 +16,39 @@ import {
   changeTreeDirs,
   dirname,
   indexChanges,
+  repoForPath,
 } from "@/lib/files";
 import { useI18n } from "@/lib/i18n";
+import { useToast } from "@/lib/stores/toast";
 import {
   useChanges,
   useFileDiff,
   useFilePreview,
   useFileTree,
+  useRepos,
 } from "@/lib/useFiles";
 import type { ChangeEntry, WorkspaceEntry } from "@/lib/types";
 
-function readLocation(): { tab: FilesTabId; path: string } {
+const REPO_STORAGE_KEY = "sunagent.repo";
+
+function readLocation(): { tab: FilesTabId; path: string; repo: string | null } {
   const params = new URLSearchParams(window.location.search);
   return {
     tab: params.get("tab") === "changes" ? "changes" : "files",
     path: params.get("path") ?? "",
+    repo: params.has("repo") ? params.get("repo") ?? "" : null,
   };
 }
 
-function filesUrl(tab: FilesTabId, path: string): string {
+function filesUrl(
+  tab: FilesTabId,
+  path: string,
+  repo: string | null,
+): string {
   const params = new URLSearchParams();
   if (tab !== "files") params.set("tab", tab);
   if (path) params.set("path", path);
+  if (repo !== null) params.set("repo", repo);
   const query = params.toString();
   return query ? `${window.location.pathname}?${query}` : window.location.pathname;
 }
@@ -46,16 +57,35 @@ function writeHistory(
   mode: "push" | "replace",
   nextTab: FilesTabId,
   path: string,
+  repo: string | null,
 ): void {
-  const url = filesUrl(nextTab, path);
+  const url = filesUrl(nextTab, path, repo);
   const current = `${window.location.pathname}${window.location.search}`;
   if (current === url) return;
   if (mode === "push") window.history.pushState(null, "", url);
   else window.history.replaceState(null, "", url);
 }
 
+function readStoredRepo(): string | null {
+  try {
+    return window.localStorage.getItem(REPO_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredRepo(repo: string | null): void {
+  try {
+    if (repo === null) window.localStorage.removeItem(REPO_STORAGE_KEY);
+    else window.localStorage.setItem(REPO_STORAGE_KEY, repo);
+  } catch {
+    /* private mode */
+  }
+}
+
 export default function FilesPage() {
   const { t } = useI18n();
+  const { showToast } = useToast();
   const shell = useShell();
 
   const [tab, setTab] = useState<FilesTabId>("files");
@@ -69,9 +99,20 @@ export default function FilesPage() {
   const [previewVersion, setPreviewVersion] = useState(0);
   const [diffVersion, setDiffVersion] = useState(0);
   const [diffStyle, setDiffStyleState] = useState<DiffStyle>("unified");
+  const [repo, setRepo] = useState<string | null>(null);
+  // A picker/URL choice is explicit; a default derived from storage or
+  // activity is not, so switching tabs may follow the file being viewed.
+  const repoPinned = useRef(false);
+
+  const repos = useRepos();
+  const repoList = useMemo(() => repos.data?.repos ?? [], [repos.data]);
+  const hasRepos = repoList.length > 0;
+  // Wait for discovery before asking for changes, and never query a
+  // sandbox root that is not a repository when repositories exist.
+  const changesEnabled = repos.data !== null && (!hasRepos || repo !== null);
 
   const tree = useFileTree(includeIgnored);
-  const changes = useChanges();
+  const changes = useChanges(repo, changesEnabled);
   const preview = useFilePreview(selectedFile || null, previewVersion);
 
   const changeEntry = useMemo<ChangeEntry | null>(() => {
@@ -95,6 +136,11 @@ export default function FilesPage() {
     () => indexChanges(changes.data?.entries ?? []),
     [changes.data],
   );
+
+  const applyRepo = useCallback((next: string | null) => {
+    setRepo(next);
+    writeStoredRepo(next);
+  }, []);
 
   const openFilesPath = useCallback(
     async (path: string) => {
@@ -138,6 +184,8 @@ export default function FilesPage() {
   useEffect(() => {
     const initial = readLocation();
     setTab(initial.tab);
+    repoPinned.current = initial.repo !== null;
+    if (initial.repo !== null) applyRepo(initial.repo);
     if (initial.tab === "files") {
       void openFilesPath(initial.path);
     } else {
@@ -152,6 +200,9 @@ export default function FilesPage() {
     const onPopState = () => {
       const next = readLocation();
       setTab(next.tab);
+      repoPinned.current = next.repo !== null;
+      if (next.repo !== null) applyRepo(next.repo);
+      else setRepo(null);
       if (next.tab === "files") {
         void openFilesPath(next.path);
       } else {
@@ -162,27 +213,119 @@ export default function FilesPage() {
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [openFilesPath]);
+  }, [openFilesPath, applyRepo]);
+
+  // Pick a repository once discovery has run: the URL wins, then the
+  // file being viewed, then the last choice, then the only / active one.
+  useEffect(() => {
+    const data = repos.data;
+    if (!data) return;
+    const available = data.repos;
+    if (repo !== null && available.some((item) => item.path === repo)) {
+      return;
+    }
+    const location = readLocation();
+    const currentPath =
+      tab === "changes"
+        ? changesPath || location.path
+        : selectedFile || filesPath || location.path;
+    const fromFile = repoForPath(currentPath, available);
+    const stored = readStoredRepo();
+    const storedValid =
+      stored !== null && available.some((item) => item.path === stored);
+    let next: string | null = null;
+    if (fromFile !== null) next = fromFile;
+    else if (storedValid) next = stored;
+    else if (available.length === 1) next = available[0].path;
+    else if (available.length > 0) {
+      next = (available.find((item) => item.counts.total > 0) ?? available[0]).path;
+    }
+    if (repo !== null && repo !== next) {
+      repoPinned.current = false;
+      showToast(t("filesRepoGone"), "info");
+    }
+    if (changesPath && repoForPath(changesPath, available) !== next) {
+      setChangesPath("");
+      setDiffProtected("");
+    }
+    setChangeExpanded([]);
+    applyRepo(next);
+  }, [
+    repos.data,
+    repo,
+    tab,
+    changesPath,
+    selectedFile,
+    filesPath,
+    applyRepo,
+    showToast,
+    t,
+  ]);
+
+  // A failed changes request may mean the repository was deleted or
+  // replaced; rediscover and fall back instead of leaving a dead picker.
+  useEffect(() => {
+    if (!changes.error || repo === null) return;
+    let cancelled = false;
+    void repos.refresh().then((next) => {
+      if (cancelled || !next) return;
+      if (!next.repos.some((item) => item.path === repo)) {
+        repoPinned.current = false;
+        showToast(t("filesRepoGone"), "info");
+        applyRepo(null);
+        setChangesPath("");
+        setDiffProtected("");
+        setChangeExpanded([]);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [changes.error, repo, repos.refresh, applyRepo, showToast, t]);
 
   useEffect(() => {
     if (changeEntry?.protected) setDiffProtected(changeEntry.path);
   }, [changeEntry]);
 
+  // Entries are workspace-relative, so a selected repository adds one
+  // leading directory to the tree.  Expand it and the selected file's
+  // ancestors when the selection changes, without overriding a manual
+  // collapse on later refreshes.
+  const expandedFor = useRef<string | null>(null);
   useEffect(() => {
-    if (tab !== "changes" || !changesPath || !changes.data) return;
+    if (tab !== "changes") return;
+    const key = `${repo ?? ""}|${changesPath}`;
+    if (expandedFor.current === key) return;
+    expandedFor.current = key;
     setChangeExpanded((current) => {
-      if (current.length > 0) return current;
-      return ancestorDirs(changesPath);
+      const next = new Set(current);
+      if (repo) next.add(repo);
+      for (const dir of ancestorDirs(changesPath)) next.add(dir);
+      return [...next];
     });
-  }, [tab, changesPath, changes.data]);
+  }, [tab, repo, changesPath]);
 
   const switchTab = (next: FilesTabId) => {
     if (next === tab) return;
+    let nextRepo = repo;
+    let nextPath = next === "files" ? filesPath : changesPath;
+    if (next === "changes" && !repoPinned.current) {
+      const fromFile = repoForPath(selectedFile || filesPath, repoList);
+      if (fromFile !== null && fromFile !== repo) {
+        nextRepo = fromFile;
+        nextPath = "";
+        applyRepo(fromFile);
+        setChangesPath("");
+        setDiffProtected("");
+        setChangeExpanded([]);
+      }
+    }
     setTab(next);
-    writeHistory("push", next, next === "files" ? filesPath : changesPath);
+    writeHistory("push", next, nextPath, nextRepo);
     if (next === "changes") {
+      void repos.refresh();
       void changes.refresh(true);
-      if (changesPath) setDiffVersion((value) => value + 1);
+      if (nextPath) setDiffVersion((value) => value + 1);
     }
   };
 
@@ -191,7 +334,7 @@ export default function FilesPage() {
     setFilesPath(path);
     setSelectedFile("");
     setProtectedPath("");
-    writeHistory("replace", "files", path);
+    writeHistory("replace", "files", path, repo);
   };
 
   const selectFile = (entry: WorkspaceEntry) => {
@@ -201,7 +344,7 @@ export default function FilesPage() {
     if (!entry.protected && selectedFile === entry.path) {
       setPreviewVersion((value) => value + 1);
     }
-    writeHistory("replace", "files", entry.path);
+    writeHistory("replace", "files", entry.path, repo);
   };
 
   const setDiffStyle = (next: DiffStyle) => {
@@ -219,7 +362,29 @@ export default function FilesPage() {
     setChangeExpanded((current) => [
       ...new Set([...current, ...ancestorDirs(entry.path)]),
     ]);
-    writeHistory("replace", "changes", entry.path);
+    writeHistory("replace", "changes", entry.path, repo);
+  };
+
+  const selectRepo = (next: string) => {
+    repoPinned.current = true;
+    if (next === repo) return;
+    applyRepo(next);
+    setChangesPath("");
+    setDiffProtected("");
+    setChangeExpanded([]);
+    writeHistory("replace", "changes", "", next);
+  };
+
+  const openRepoChanges = (next: string) => {
+    repoPinned.current = true;
+    applyRepo(next);
+    setChangesPath("");
+    setDiffProtected("");
+    setChangeExpanded([]);
+    setTab("changes");
+    writeHistory("push", "changes", "", next);
+    void repos.refresh();
+    void changes.refresh();
   };
 
   const refresh = () => {
@@ -228,6 +393,7 @@ export default function FilesPage() {
       if (selectedFile) setPreviewVersion((value) => value + 1);
       return;
     }
+    void repos.refresh();
     void changes.refresh();
     if (changesPath) setDiffVersion((value) => value + 1);
   };
@@ -237,19 +403,19 @@ export default function FilesPage() {
       setSelectedFile("");
       setProtectedPath("");
       setFilesPath("");
-      writeHistory("replace", "files", "");
+      writeHistory("replace", "files", "", repo);
       return;
     }
     setChangesPath("");
     setDiffProtected("");
-    writeHistory("replace", "changes", "");
+    writeHistory("replace", "changes", "", repo);
   };
 
   const openInFiles = () => {
     if (!changesPath) return;
     const path = changesPath;
     setTab("files");
-    void openFilesPath(path).then(() => writeHistory("push", "files", path));
+    void openFilesPath(path).then(() => writeHistory("push", "files", path, repo));
   };
 
   const toggleIgnored = () => {
@@ -257,7 +423,7 @@ export default function FilesPage() {
     setSelectedFile("");
     setProtectedPath("");
     setFilesPath("");
-    writeHistory("replace", "files", "");
+    writeHistory("replace", "files", "", repo);
   };
 
   const rootState = tree.dirs[""];
@@ -279,13 +445,17 @@ export default function FilesPage() {
         <FilesToolbar
           root={summary?.root ?? null}
           tab={tab}
+          repos={repoList}
+          repo={repo}
+          reposLoading={repos.loading && !repos.data}
           refreshing={
             tab === "files"
               ? tree.dirs[""]?.status === "loading"
-              : changes.loading
+              : repos.loading || changes.loading
           }
           includeIgnored={includeIgnored}
           hiddenIgnored={hiddenIgnored}
+          onSelectRepo={selectRepo}
           onRefresh={refresh}
           onToggleIgnored={toggleIgnored}
           onExpandAll={() => setChangeExpanded(changeTreeDirs(changeNodes))}
@@ -301,82 +471,123 @@ export default function FilesPage() {
               expanded={tree.expanded}
               selected={selectedFile || protectedPath || null}
               changes={changeIndex}
+              repos={repoList}
               onToggle={toggleDirectory}
               onSelect={selectFile}
               onRetry={(path) => void tree.loadDir(path, true)}
+              onOpenRepo={openRepoChanges}
             />
           ) : (
             <>
-              {summary ? (
-                <div className="files-changes-summary">
-                  <span className="files-summary-branch">
-                    <BranchIcon />
-                    {summary.is_git ? summary.branch ?? "—" : t("filesNotGitRepo")}
-                  </span>
-                  {summary.is_git ? (
-                    <span className="files-summary-counts">
-                      {summary.counts.total} · {t("filesTabChanges")}
-                    </span>
-                  ) : null}
-                  {summary.ahead || summary.behind ? (
-                    <span className="files-summary-upstream">
-                      {t("filesAheadBehind", {
-                        ahead: summary.ahead,
-                        behind: summary.behind,
-                      })}
-                    </span>
-                  ) : null}
-                  {changes.updatedAt ? (
-                    <span className="files-summary-time">
-                      {new Date(changes.updatedAt).toLocaleTimeString()}
-                    </span>
-                  ) : null}
-                </div>
-              ) : null}
-
-              {changes.loading && !changes.data ? (
+              {repos.loading && !repos.data ? (
                 <div className="files-pane-message">{t("filesLoading")}</div>
-              ) : changes.error && !changes.data ? (
+              ) : repos.error && !repos.data ? (
                 <div className="files-pane-error">
-                  <p>{changes.error}</p>
+                  <p>{repos.error}</p>
                   <button
                     type="button"
                     className="files-btn"
-                    onClick={() => void changes.refresh()}
+                    onClick={() => void repos.refresh()}
                   >
                     {t("filesRetry")}
                   </button>
                 </div>
-              ) : summary && !summary.is_git ? (
-                <div className="files-pane-empty">
-                  <p>{t("filesNotGitRepo")}</p>
-                </div>
               ) : (
                 <>
-                  {changes.error ? (
-                    <div className="files-note is-warning">{changes.error}</div>
-                  ) : null}
-                  <ChangesTree
-                    nodes={changeNodes}
-                    expanded={changeExpanded}
-                    selected={changesPath || null}
-                    onRetry={() => void changes.refresh()}
-                    onToggle={(path) =>
-                      setChangeExpanded((current) =>
-                        current.includes(path)
-                          ? current.filter((item) => item !== path)
-                          : [...current, path],
-                      )
-                    }
-                    onSelect={selectChange}
-                  />
-                  {summary?.truncated ? (
-                    <div className="files-note">
-                      {t("filesChangesTruncated", {
-                        count: summary.entries.length,
-                      })}
+                  {summary ? (
+                    <div className="files-changes-summary">
+                      <span className="files-summary-branch">
+                        <BranchIcon />
+                        {summary.is_git
+                          ? summary.branch ?? "—"
+                          : t(hasRepos ? "filesSelectRepo" : "filesNoRepos")}
+                      </span>
+                      {summary.is_git ? (
+                        <span className="files-summary-counts">
+                          {summary.counts.total} · {t("filesTabChanges")}
+                        </span>
+                      ) : null}
+                      {summary.ahead || summary.behind ? (
+                        <span className="files-summary-upstream">
+                          {t("filesAheadBehind", {
+                            ahead: summary.ahead,
+                            behind: summary.behind,
+                          })}
+                        </span>
+                      ) : null}
+                      {changes.updatedAt ? (
+                        <span className="files-summary-time">
+                          {new Date(changes.updatedAt).toLocaleTimeString()}
+                        </span>
+                      ) : null}
                     </div>
                   ) : null}
+
+                  {repo === null && hasRepos ? (
+                    <div className="files-repo-list">
+                      <p>{t("filesSelectRepo")}</p>
+                      {repoList.map((item) => (
+                        <button
+                          key={item.path}
+                          type="button"
+                          className="files-repo-option"
+                          onClick={() => selectRepo(item.path)}
+                        >
+                          <BranchIcon />
+                          <span className="files-repo-option-name">
+                            {item.name}
+                          </span>
+                          <span className="files-repo-option-meta">
+                            {item.branch ?? "—"} · {item.counts.total}
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : changes.loading && !changes.data ? (
+                    <div className="files-pane-message">{t("filesLoading")}</div>
+                  ) : changes.error && !changes.data ? (
+                    <div className="files-pane-error">
+                      <p>{changes.error}</p>
+                      <button
+                        type="button"
+                        className="files-btn"
+                        onClick={() => void changes.refresh()}
+                      >
+                        {t("filesRetry")}
+                      </button>
+                    </div>
+                  ) : summary && !summary.is_git ? (
+                    <div className="files-pane-empty">
+                      <p>{t(hasRepos ? "filesSelectRepo" : "filesNoRepos")}</p>
+                    </div>
+                  ) : (
+                    <>
+                      {changes.error ? (
+                        <div className="files-note is-warning">{changes.error}</div>
+                      ) : null}
+                      <ChangesTree
+                        nodes={changeNodes}
+                        expanded={changeExpanded}
+                        selected={changesPath || null}
+                        onRetry={() => void changes.refresh()}
+                        onToggle={(path) =>
+                          setChangeExpanded((current) =>
+                            current.includes(path)
+                              ? current.filter((item) => item !== path)
+                              : [...current, path],
+                          )
+                        }
+                        onSelect={selectChange}
+                      />
+                      {summary?.truncated ? (
+                        <div className="files-note">
+                          {t("filesChangesTruncated", {
+                            count: summary.entries.length,
+                          })}
+                        </div>
+                      ) : null}
+                    </>
+                  )}
                 </>
               )}
             </>

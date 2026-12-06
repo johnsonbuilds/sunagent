@@ -1,5 +1,10 @@
 import type { MessageKey } from "@/lib/i18n";
-import type { ChangeEntry, ChangeStatus, DiffLine } from "@/lib/types";
+import type {
+  ChangeEntry,
+  ChangeStatus,
+  DiffLine,
+  WorkspaceRepo,
+} from "@/lib/types";
 
 export function dirname(path: string): string {
   const index = path.lastIndexOf("/");
@@ -27,6 +32,22 @@ export function ancestorDirs(path: string): string[] {
 
 export function isSameOrUnder(path: string, dir: string): boolean {
   return dir === "" || path === dir || path.startsWith(`${dir}/`);
+}
+
+export function repoForPath(
+  path: string,
+  repos: Pick<WorkspaceRepo, "path">[],
+): string | null {
+  if (!path) return null;
+  let best: string | null = null;
+  for (const repo of repos) {
+    const base = repo.path;
+    const matches =
+      base === "" || path === base || path.startsWith(`${base}/`);
+    if (!matches) continue;
+    if (best === null || base.length > best.length) best = base;
+  }
+  return best;
 }
 
 export function formatSize(size: number | null, unknown = "—"): string {

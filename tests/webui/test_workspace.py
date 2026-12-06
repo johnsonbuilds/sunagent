@@ -56,6 +56,23 @@ def repo(files: dict[str, bytes] | None = None):
         yield path
 
 
+def make_repo(base: Path, name: str,
+              files: dict[str, bytes] | None = None) -> Path:
+    """Create a committed repository at ``base / name``."""
+    path = base / name
+    path.mkdir(parents=True)
+    git(path, "init", "-q")
+    git(path, "config", "user.email", "test@example.com")
+    git(path, "config", "user.name", "Test")
+    for file_name, content in (files or {}).items():
+        target = path / file_name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(content)
+    git(path, "add", "-A")
+    git(path, "commit", "-qm", "init")
+    return path
+
+
 @unittest.skipUnless(GIT, "git is not installed")
 class WorkspaceTreeTests(unittest.TestCase):
     def test_lists_one_level_and_hides_fallback_ignored(self) -> None:
@@ -395,6 +412,191 @@ class WorkspaceChangesTests(unittest.TestCase):
 
 
 @unittest.skipUnless(GIT, "git is not installed")
+class WorkspaceMultiRepoTests(unittest.TestCase):
+    def test_discovers_repositories_with_status_summaries(self) -> None:
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            alpha = make_repo(base, "alpha", {"a.txt": b"one\n"})
+            make_repo(base, "beta", {"b.txt": b"one\n"})
+            (base / "plain").mkdir()
+            (base / "plain" / "note.txt").write_text("x")
+            (alpha / "a.txt").write_text("one\nchanged\n")
+
+            data = WorkspaceBrowser(base).discover_repos()
+
+            self.assertFalse(data["truncated"])
+            repos = {item["path"]: item for item in data["repos"]}
+            self.assertEqual(set(repos), {"alpha", "beta"})
+            self.assertEqual(repos["alpha"]["name"], "alpha")
+            self.assertEqual(repos["alpha"]["counts"]["total"], 1)
+            self.assertEqual(repos["alpha"]["counts"]["modified"], 1)
+            self.assertEqual(repos["beta"]["counts"]["total"], 0)
+            self.assertTrue(repos["alpha"]["branch"])
+            self.assertIsNone(repos["alpha"]["error"])
+
+    def test_discovery_includes_a_repository_at_the_workspace_root(self) -> None:
+        with repo({"a.txt": b"one\n"}) as base:
+            data = WorkspaceBrowser(base).discover_repos()
+
+            self.assertEqual([item["path"] for item in data["repos"]], [""])
+            self.assertEqual(data["repos"][0]["name"], base.name)
+
+    def test_discovery_stops_at_the_first_repository_on_a_path(self) -> None:
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            outer = make_repo(base, "outer", {"a.txt": b"one\n"})
+            make_repo(outer, "inner", {"b.txt": b"one\n"})
+
+            data = WorkspaceBrowser(base).discover_repos()
+
+            self.assertEqual([item["path"] for item in data["repos"]],
+                             ["outer"])
+
+    def test_discovery_skips_runtime_directories_and_symlinks(self) -> None:
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            for name in ("node_modules", ".outputs", ".scripts", "jobs"):
+                nested = base / name / "hidden"
+                nested.mkdir(parents=True)
+                make_repo(nested, "repo", {"x.txt": b"x\n"})
+            outside = make_repo(base, "outside", {"x.txt": b"x\n"})
+            (base / "linked").symlink_to(outside)
+
+            data = WorkspaceBrowser(base).discover_repos()
+
+            self.assertEqual([item["path"] for item in data["repos"]],
+                             ["outside"])
+
+    def test_discovery_is_depth_limited(self) -> None:
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            shallow = base / "a" / "b" / "c"
+            shallow.mkdir(parents=True)
+            make_repo(shallow, "deep", {"x.txt": b"x\n"})
+
+            data = WorkspaceBrowser(base).discover_repos()
+
+            self.assertEqual(data["repos"], [])
+
+    def test_discovery_refreshes_a_cached_negative_lookup(self) -> None:
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            browser = WorkspaceBrowser(base)
+            self.assertIsNone(browser.repo_for(base / "later"))
+
+            make_repo(base, "later", {"x.txt": b"x\n"})
+            data = browser.discover_repos()
+
+            self.assertEqual([item["path"] for item in data["repos"]],
+                             ["later"])
+            self.assertEqual(browser.repo_for(base / "later"),
+                             (base / "later").resolve())
+
+    def test_changes_are_scoped_to_the_selected_repository(self) -> None:
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            alpha = make_repo(base, "alpha", {"a.txt": b"one\n"})
+            make_repo(base, "beta", {"b.txt": b"one\n"})
+            (alpha / "a.txt").write_text("one\nchanged\n")
+            (alpha / "new.txt").write_text("new\n")
+            browser = WorkspaceBrowser(base)
+
+            data = browser.changes(repo="alpha")
+
+            self.assertTrue(data["is_git"])
+            self.assertEqual(data["repo_root"], str(alpha.resolve()))
+            self.assertEqual(data["counts"]["total"], 2)
+            self.assertEqual(data["counts"]["modified"], 1)
+            self.assertEqual(data["counts"]["untracked"], 1)
+            self.assertEqual(
+                sorted(entry["path"] for entry in data["entries"]),
+                ["alpha/a.txt", "alpha/new.txt"])
+            modified = next(entry for entry in data["entries"]
+                            if entry["path"] == "alpha/a.txt")
+            self.assertEqual((modified["additions"], modified["deletions"]),
+                             (1, 0))
+
+            other = browser.changes(repo="beta")
+            self.assertEqual(other["entries"], [])
+            self.assertEqual(other["counts"]["total"], 0)
+
+    def test_changes_without_repo_keep_the_workspace_root_scope(self) -> None:
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            make_repo(base, "alpha", {"a.txt": b"one\n"})
+
+            data = WorkspaceBrowser(base).changes()
+
+            self.assertFalse(data["is_git"])
+            self.assertEqual(data["entries"], [])
+
+    def test_changes_reject_non_repository_roots(self) -> None:
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            make_repo(base, "alpha", {"sub/a.txt": b"one\n"})
+            (base / "plain").mkdir()
+            browser = WorkspaceBrowser(base)
+
+            with self.assertRaises(InvalidPath):
+                browser.changes(repo="alpha/sub")
+            with self.assertRaises(InvalidPath):
+                browser.changes(repo="plain")
+            with self.assertRaises(WorkspaceNotFound):
+                browser.changes(repo="missing")
+            with self.assertRaises(InvalidPath):
+                browser.changes(repo="../alpha")
+
+    def test_tree_uses_the_repository_of_the_directory(self) -> None:
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            alpha = make_repo(base, "alpha", {"a.txt": b"one\n"})
+            (alpha / ".gitignore").write_text("secret.txt\n")
+            (alpha / "secret.txt").write_text("hidden\n")
+            browser = WorkspaceBrowser(base)
+
+            root_tree = browser.list_dir("")
+            self.assertFalse(root_tree["is_git"])
+            self.assertIsNone(root_tree["repo_root"])
+            self.assertEqual(
+                {entry["path"] for entry in root_tree["entries"]},
+                {"alpha"})
+
+            alpha_tree = browser.list_dir("alpha")
+            self.assertTrue(alpha_tree["is_git"])
+            self.assertEqual(alpha_tree["repo_root"], str(alpha.resolve()))
+            self.assertEqual(
+                {entry["path"] for entry in alpha_tree["entries"]},
+                {"alpha/.gitignore", "alpha/a.txt"})
+            self.assertEqual(alpha_tree["hidden_ignored"], 1)
+
+            shown = browser.list_dir("alpha", include_ignored=True)
+            by_path = {entry["path"]: entry for entry in shown["entries"]}
+            self.assertTrue(by_path["alpha/secret.txt"]["ignored"])
+
+    def test_diff_uses_the_repository_of_the_file(self) -> None:
+        with TemporaryDirectory() as root:
+            base = Path(root)
+            alpha = make_repo(base, "alpha", {"a.txt": b"one\ntwo\n"})
+            beta = make_repo(base, "beta", {"b.txt": b"one\ntwo\n"})
+            (alpha / "a.txt").write_text("one\nALPHA\n")
+            (beta / "b.txt").write_text("one\nBETA\n")
+            browser = WorkspaceBrowser(base)
+
+            alpha_diff = browser.diff("alpha/a.txt")
+            self.assertEqual(alpha_diff["status"], "modified")
+            self.assertIn("ALPHA", [line["text"] for line in
+                                    alpha_diff["hunks"][0]["lines"]])
+
+            beta_diff = browser.diff("beta/b.txt")
+            self.assertIn("BETA", [line["text"] for line in
+                                   beta_diff["hunks"][0]["lines"]])
+
+            (beta / "b.txt").unlink()
+            deleted = browser.diff("beta/b.txt")
+            self.assertEqual(deleted["status"], "deleted")
+
+
+@unittest.skipUnless(GIT, "git is not installed")
 class WorkspaceDiffTests(unittest.TestCase):
     def test_modified_file_hunk_line_numbers(self) -> None:
         with repo({"a.txt": b"one\ntwo\nthree\nfour\n"}) as base:
@@ -692,6 +894,68 @@ class WorkspaceApiTests(unittest.TestCase):
                                 params={"ignored": "true"}).json()
         self.assertIn("ignored.txt",
                       {entry["name"] for entry in shown["entries"]})
+
+    def test_repos_endpoint_lists_the_workspace_repository(self) -> None:
+        repos = self.client.get("/api/workspace/repos")
+        self.assertEqual(repos.status_code, 200)
+        self.assertEqual([item["path"] for item in repos.json()["repos"]],
+                         [""])
+        self.assertEqual(repos.json()["repos"][0]["counts"]["total"], 3)
+
+        scoped = self.client.get("/api/workspace/changes",
+                                 params={"repo": ""})
+        self.assertEqual(scoped.status_code, 200)
+        self.assertEqual(scoped.json()["counts"]["total"], 3)
+
+
+@unittest.skipUnless(GIT, "git is not installed")
+class WorkspaceMultiRepoApiTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self._root = TemporaryDirectory()
+        self._base = Path(self._root.name)
+        alpha = make_repo(self._base, "alpha", {"a.txt": b"one\n"})
+        make_repo(self._base, "beta", {"b.txt": b"one\n"})
+        (alpha / "a.txt").write_text("one\nchanged\n")
+
+        self.sessions = SessionStore(self._base / "sessions")
+        self.board = BoardStore(self._base)
+        self.browser = WorkspaceBrowser(self._base)
+        with patch.object(server, "credentials_from_env", return_value=None):
+            app = server.create_app(self.sessions, self.board,
+                                    workspace=self.browser,
+                                    enable_executor=False)
+        self.client = TestClient(app)
+        self.client.__enter__()
+        self.addCleanup(self.client.__exit__, None, None, None)
+        self.addCleanup(self._root.cleanup)
+
+    def test_repos_and_scoped_changes(self) -> None:
+        repos = self.client.get("/api/workspace/repos")
+        self.assertEqual(repos.status_code, 200)
+        self.assertEqual([item["path"] for item in repos.json()["repos"]],
+                         ["alpha", "beta"])
+
+        changes = self.client.get("/api/workspace/changes",
+                                  params={"repo": "alpha"})
+        self.assertEqual(changes.status_code, 200)
+        body = changes.json()
+        self.assertEqual(body["repo_root"],
+                         str((self._base / "alpha").resolve()))
+        self.assertEqual([entry["path"] for entry in body["entries"]],
+                         ["alpha/a.txt"])
+
+        self.assertEqual(
+            self.client.get("/api/workspace/changes",
+                            params={"repo": "missing"}).status_code, 404)
+        self.assertEqual(
+            self.client.get("/api/workspace/changes",
+                            params={"repo": "alpha/.."}).status_code, 400)
+
+    def test_diff_for_a_file_in_a_subrepository(self) -> None:
+        diff = self.client.get("/api/workspace/diff",
+                               params={"path": "alpha/a.txt"})
+        self.assertEqual(diff.status_code, 200)
+        self.assertTrue(diff.json()["hunks"])
 
 
 if __name__ == "__main__":

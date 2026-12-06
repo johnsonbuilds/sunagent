@@ -237,6 +237,22 @@ export interface ChangesCounts {
   conflicted: number;
 }
 
+export interface WorkspaceRepo {
+  path: string;
+  name: string;
+  branch: string | null;
+  ahead: number;
+  behind: number;
+  counts: ChangesCounts;
+  error: string | null;
+}
+
+export interface WorkspaceRepos {
+  root: string;
+  repos: WorkspaceRepo[];
+  truncated: boolean;
+}
+
 export interface WorkspaceChanges {
   root: string;
   repo_root: string | null;

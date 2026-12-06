@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "@/lib/api";
 import type {
@@ -8,6 +8,7 @@ import type {
   WorkspaceDiff,
   WorkspaceEntry,
   WorkspaceFile,
+  WorkspaceRepos,
   WorkspaceTree,
 } from "@/lib/types";
 
@@ -197,35 +198,34 @@ export function useFileTree(includeIgnored: boolean): FileTreeState {
   };
 }
 
-export interface ChangesState {
-  data: WorkspaceChanges | null;
+export interface ReposState {
+  data: WorkspaceRepos | null;
   loading: boolean;
   error: string | null;
-  updatedAt: number | null;
-  refresh: (quiet?: boolean) => Promise<void>;
+  refresh: () => Promise<WorkspaceRepos | null>;
 }
 
-export function useChanges(): ChangesState {
-  const [data, setData] = useState<WorkspaceChanges | null>(null);
+export function useRepos(): ReposState {
+  const [data, setData] = useState<WorkspaceRepos | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
   const request = useRef<AbortController | null>(null);
 
-  const load = useCallback(async (quiet = false) => {
+  const load = useCallback(async (): Promise<WorkspaceRepos | null> => {
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
-    if (!quiet) setLoading(true);
+    setLoading(true);
     try {
-      const next = await api<WorkspaceChanges>("/api/workspace/changes", {
+      const next = await api<WorkspaceRepos>("/api/workspace/repos", {
         signal: controller.signal,
       });
       setData(next);
-      setUpdatedAt(Date.now());
       setError(null);
+      return next;
     } catch (caught) {
       if (!controller.signal.aborted) setError(errorMessage(caught));
+      return null;
     } finally {
       if (request.current === controller) {
         request.current = null;
@@ -239,7 +239,82 @@ export function useChanges(): ChangesState {
     return () => request.current?.abort();
   }, [load]);
 
-  return { data, loading, error, updatedAt, refresh: load };
+  return { data, loading, error, refresh: load };
+}
+
+export interface ChangesState {
+  data: WorkspaceChanges | null;
+  loading: boolean;
+  error: string | null;
+  updatedAt: number | null;
+  refresh: (quiet?: boolean) => Promise<void>;
+}
+
+/**
+ * Changes for one repository, or for the workspace root when `repo` is
+ * `null` (the legacy single-checkout behaviour). Requests wait until
+ * `enabled` so a non-git sandbox root is not queried before discovery.
+ */
+export function useChanges(
+  repo: string | null,
+  enabled = true,
+): ChangesState {
+  const [data, setData] = useState<WorkspaceChanges | null>(null);
+  const [loading, setLoading] = useState(enabled);
+  const [error, setError] = useState<string | null>(null);
+  const [updatedAt, setUpdatedAt] = useState<number | null>(null);
+  const [version, setVersion] = useState(0);
+  const request = useRef<AbortController | null>(null);
+  const loadedUrl = useRef<string | null>(null);
+
+  const url = useMemo(() => {
+    if (!enabled) return null;
+    return repo === null
+      ? "/api/workspace/changes"
+      : `/api/workspace/changes?${new URLSearchParams({ repo }).toString()}`;
+  }, [enabled, repo]);
+
+  useEffect(() => {
+    request.current?.abort();
+    if (!url) {
+      loadedUrl.current = null;
+      setData(null);
+      setError(null);
+      setUpdatedAt(null);
+      setLoading(false);
+      return;
+    }
+    const controller = new AbortController();
+    request.current = controller;
+    // A different repository must not flash the previous entries.
+    if (loadedUrl.current !== url) {
+      loadedUrl.current = url;
+      setData(null);
+      setUpdatedAt(null);
+    }
+    setLoading(true);
+    setError(null);
+    api<WorkspaceChanges>(url, { signal: controller.signal })
+      .then((next) => {
+        if (controller.signal.aborted) return;
+        setData(next);
+        setUpdatedAt(Date.now());
+        setLoading(false);
+      })
+      .catch((caught) => {
+        if (controller.signal.aborted) return;
+        setError(errorMessage(caught));
+        setLoading(false);
+      });
+    return () => controller.abort();
+  }, [url, version]);
+
+  const refresh = useCallback(async () => {
+    if (!enabled) return;
+    setVersion((value) => value + 1);
+  }, [enabled]);
+
+  return { data, loading, error, updatedAt, refresh };
 }
 
 export interface FilePreviewState {

@@ -14,8 +14,9 @@ Design notes:
 * ``.gitignore`` is the source of truth for "ignored"; a small built-in
   list covers non-git directories and the directories that would make
   the page unusable (``.git``, ``node_modules``, …).
-* Git runs as a subprocess with ``--relative``, so a workspace that is a
-  subdirectory of a repository still reports workspace-relative paths.
+* Git runs as a subprocess at the repository root and every path is
+  converted at the boundary.  A repository may contain the workspace or
+  sit inside it, so one workspace can hold several independent checkouts.
 """
 
 from __future__ import annotations
@@ -25,6 +26,9 @@ import os
 import re
 import stat
 import subprocess
+import time
+from collections import deque
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 
@@ -49,6 +53,14 @@ MAX_UNTRACKED_BYTES = 2 * 1024 * 1024
 GIT_STATUS_TIMEOUT = 5.0
 GIT_DIFF_TIMEOUT = 10.0
 GIT_TIMEOUT = 5.0
+
+# Repository discovery is shallow on purpose: the workspace is a sandbox,
+# not a project index.  A negative "no repository here" answer is cached
+# briefly so a repository created by the agent appears without a restart.
+REPO_CACHE_TTL = 5.0
+MAX_REPOS = 50
+MAX_REPO_SCAN = 5000
+MAX_REPO_DEPTH = 3
 
 # Never listed, even when ignored files are shown: these are either huge,
 # generated, or (in the case of .git) not something the page should read.
@@ -90,6 +102,21 @@ _STATUS_PRIORITY = {
     "typechange": 6,
     "copied": 7,
 }
+
+_COUNT_KEYS = ("total", "modified", "added", "deleted", "renamed",
+               "untracked", "conflicted")
+
+
+def _count_statuses(entries: Iterable[dict[str, Any]]) -> dict[str, int]:
+    """The counts block shared by ``changes`` and repository discovery."""
+    items = list(entries)
+    counts = {key: 0 for key in _COUNT_KEYS}
+    counts["total"] = len(items)
+    for entry in items:
+        status = entry["status"]
+        if status in counts:
+            counts[status] += 1
+    return counts
 
 
 class WorkspaceError(Exception):
@@ -175,73 +202,111 @@ def _tail(value: bytes | str, limit: int = 500) -> str:
     return text[-limit:]
 
 
+@dataclass(frozen=True)
+class _RepoScope:
+    """A repository plus the path mapping between it and the workspace.
+
+    Two topologies are supported: the workspace may sit inside a
+    repository (a single checkout containing the sandbox) or a repository
+    may sit inside the workspace (several checkouts under the sandbox).
+    At most one of the two prefixes is non-empty.
+    """
+
+    repo: Path
+    workspace_prefix: str
+    repo_prefix: str
+
+    def repo_path(self, rel: str) -> str | None:
+        """Workspace-relative path -> repository-relative path."""
+        if self.workspace_prefix:
+            return f"{self.workspace_prefix}/{rel}" if rel else self.workspace_prefix
+        if self.repo_prefix:
+            if rel == self.repo_prefix:
+                return ""
+            marker = f"{self.repo_prefix}/"
+            return rel[len(marker):] if rel.startswith(marker) else None
+        return rel
+
+    def local_path(self, repo_rel: str) -> str | None:
+        """Repository-relative path -> workspace-relative path."""
+        if self.workspace_prefix:
+            if repo_rel == self.workspace_prefix:
+                return ""
+            marker = f"{self.workspace_prefix}/"
+            return repo_rel[len(marker):] if repo_rel.startswith(marker) else None
+        if self.repo_prefix:
+            return f"{self.repo_prefix}/{repo_rel}" if repo_rel else self.repo_prefix
+        return repo_rel
+
+
 class WorkspaceBrowser:
     """Read-only view of one workspace root."""
 
     def __init__(self, root: str | Path | None = None) -> None:
         self._fixed_root = Path(root).expanduser().resolve() if root is not None else None
-        self._repo_roots: dict[Path, Path | None] = {}
+        # directory -> (repository or None, monotonic check time)
+        self._repo_roots: dict[Path, tuple[Path | None, float]] = {}
 
     @property
     def root(self) -> Path:
         return self._fixed_root if self._fixed_root is not None else _default_root()
 
     def repo_root(self) -> Path | None:
-        """The enclosing git repository, or ``None`` outside one.
+        """The repository enclosing the workspace root, or ``None``."""
+        return self.repo_for()
 
-        A fixed root is cached; an environment-derived root is keyed by
-        its current value, so a test that changes the variable between
-        requests still sees the right answer.
+    def repo_for(self, directory: Path | str | None = None) -> Path | None:
+        """The nearest git repository containing ``directory``.
+
+        ``directory`` defaults to the workspace root.  Positive answers
+        are cached for the browser's lifetime; a negative answer is cached
+        for :data:`REPO_CACHE_TTL` so a repository created by the agent
+        becomes visible without a server restart.
         """
-        root = self.root
-        if root in self._repo_roots:
-            return self._repo_roots[root]
-        result: Path | None = None
-        completed = self._run_git(root, ["rev-parse", "--show-toplevel"],
-                                  timeout=GIT_TIMEOUT)
-        if completed is not None and completed.returncode == 0:
-            raw = completed.stdout.decode("utf-8", errors="replace").strip()
-            if raw:
-                candidate = Path(raw).resolve()
-                if root.is_relative_to(candidate):
-                    result = candidate
-        self._repo_roots[root] = result
-        return result
+        path = (self.root if directory is None else Path(directory)).resolve()
+        if not path.is_relative_to(self.root):
+            raise InvalidPath("path escapes the workspace")
+        now = time.monotonic()
+        cached = self._repo_roots.get(path)
+        if cached is not None:
+            repo, checked_at = cached
+            if repo is not None or now - checked_at < REPO_CACHE_TTL:
+                return repo
+        repo = self._detect_repo(path)
+        self._repo_roots[path] = (repo, now)
+        return repo
 
-    def _has_head(self) -> bool:
+    def _detect_repo(self, directory: Path) -> Path | None:
+        """Ask git for the toplevel containing ``directory``."""
+        completed = self._run_git(
+            directory, ["rev-parse", "--show-toplevel"], timeout=GIT_TIMEOUT)
+        if completed is None or completed.returncode != 0:
+            return None
+        raw = completed.stdout.decode("utf-8", errors="replace").strip()
+        if not raw:
+            return None
+        candidate = Path(raw).resolve()
+        return candidate if directory.is_relative_to(candidate) else None
+
+    def _scope_for(self, directory: Path | None = None) -> _RepoScope | None:
+        """Path mapping for the nearest repository of ``directory``."""
+        repo = self.repo_for(directory)
+        if repo is None:
+            return None
+        root = self.root
+        if repo == root:
+            return _RepoScope(repo, "", "")
+        if repo.is_relative_to(root):
+            return _RepoScope(repo, "", repo.relative_to(root).as_posix())
+        if root.is_relative_to(repo):
+            return _RepoScope(repo, root.relative_to(repo).as_posix(), "")
+        return None
+
+    def _has_head(self, repo: Path) -> bool:
         """Whether the repository has at least one commit."""
         completed = self._run_git(
-            self.root, ["rev-parse", "--verify", "HEAD"], timeout=GIT_TIMEOUT)
+            repo, ["rev-parse", "--verify", "HEAD"], timeout=GIT_TIMEOUT)
         return completed is not None and completed.returncode == 0
-
-    def _repo_context(self) -> tuple[Path | None, str]:
-        """The enclosing repository and this workspace's prefix inside it.
-
-        Git's status output is anchored at the repository root even when
-        ``-C`` points at a subdirectory, so every git call here runs at
-        the repository and paths are converted at the boundary.
-        """
-        repo = self.repo_root()
-        if repo is None:
-            return None, ""
-        root = self.root
-        prefix = "" if root == repo else root.relative_to(repo).as_posix()
-        return repo, prefix
-
-    @staticmethod
-    def _repo_path(rel: str, prefix: str) -> str:
-        return f"{prefix}/{rel}" if prefix else rel
-
-    @staticmethod
-    def _local_path(rel: str, prefix: str) -> str | None:
-        if not prefix:
-            return rel
-        if rel == prefix:
-            return ""
-        marker = f"{prefix}/"
-        if rel.startswith(marker):
-            return rel[len(marker):]
-        return None
 
     # -- paths -----------------------------------------------------------
 
@@ -305,6 +370,14 @@ class WorkspaceBrowser:
     def _rel(target: Path, root: Path) -> str:
         return "" if target == root else target.relative_to(root).as_posix()
 
+    @staticmethod
+    def _nearest_existing_dir(target: Path) -> Path:
+        """The closest directory that exists for a possibly deleted path."""
+        current = target if target.is_dir() else target.parent
+        while not current.exists() and current != current.parent:
+            current = current.parent
+        return current
+
     # -- git -------------------------------------------------------------
 
     @staticmethod
@@ -354,35 +427,46 @@ class WorkspaceBrowser:
 
     # -- ignore ----------------------------------------------------------
 
-    def _ignored(self, rel_paths: list[str]) -> set[str]:
-        """Return the subset of workspace-relative paths git ignores."""
+    def _ignored(self, rel_paths: list[str],
+                 directory: Path | None = None) -> set[str]:
+        """Return the subset of workspace-relative paths git ignores.
+
+        ``directory`` is the directory being listed; its nearest
+        repository supplies the rules, which is not necessarily the
+        workspace root once the sandbox holds several checkouts.
+        """
         if not rel_paths:
             return set()
-        repo, prefix = self._repo_context()
-        if repo is not None:
-            repo_paths = [self._repo_path(rel, prefix) for rel in rel_paths]
-            payload = "\0".join(repo_paths) + "\0"
-            try:
-                completed = subprocess.run(
-                    ["git", "-C", str(repo), "--no-pager",
-                     "check-ignore", "--stdin", "-z"],
-                    input=payload.encode("utf-8"),
-                    capture_output=True,
-                    timeout=GIT_TIMEOUT,
-                    env=self._git_env(),
-                    check=False,
-                )
-            except (OSError, subprocess.TimeoutExpired):
-                completed = None
-            if completed is not None and completed.returncode in (0, 1):
-                raw = completed.stdout.decode("utf-8", errors="replace")
-                ignored = {
-                    local
-                    for item in raw.split("\0") if item
-                    if (local := self._local_path(item, prefix)) is not None
-                }
-                return ignored | self._fallback_ignored(rel_paths)
-        # Non-git workspace (or git unavailable): the built-in list is the
+        scope = self._scope_for(directory)
+        if scope is not None:
+            repo_paths = []
+            for rel in rel_paths:
+                repo_rel = scope.repo_path(rel)
+                if repo_rel:
+                    repo_paths.append(repo_rel)
+            if repo_paths:
+                payload = "\0".join(repo_paths) + "\0"
+                try:
+                    completed = subprocess.run(
+                        ["git", "-C", str(scope.repo), "--no-pager",
+                         "check-ignore", "--stdin", "-z"],
+                        input=payload.encode("utf-8"),
+                        capture_output=True,
+                        timeout=GIT_TIMEOUT,
+                        env=self._git_env(),
+                        check=False,
+                    )
+                except (OSError, subprocess.TimeoutExpired):
+                    completed = None
+                if completed is not None and completed.returncode in (0, 1):
+                    raw = completed.stdout.decode("utf-8", errors="replace")
+                    ignored = {
+                        local
+                        for item in raw.split("\0") if item
+                        if (local := scope.local_path(item)) is not None
+                    }
+                    return ignored | self._fallback_ignored(rel_paths)
+        # Non-git directory (or git unavailable): the built-in list is the
         # only signal.  It never hides ordinary source files.
         return self._fallback_ignored(rel_paths)
 
@@ -405,7 +489,7 @@ class WorkspaceBrowser:
         root = self.root
         target = self._resolve(path, want="dir")
         rel_dir = self._rel(target, root)
-        repo = self.repo_root()
+        repo = self.repo_for(target)
 
         candidates: list[tuple[str, str, Path]] = []
         truncated = False
@@ -427,7 +511,7 @@ class WorkspaceBrowser:
         except OSError as exc:
             raise InvalidPath(str(exc)) from exc
 
-        ignored = self._ignored([rel for _, rel, _ in candidates])
+        ignored = self._ignored([rel for _, rel, _ in candidates], target)
 
         entries = []
         hidden_ignored = 0
@@ -523,9 +607,14 @@ class WorkspaceBrowser:
 
     # -- changes ---------------------------------------------------------
 
-    def changes(self) -> dict[str, Any]:
+    def changes(self, repo: str | None = None) -> dict[str, Any]:
+        """Uncommitted changes for one repository.
+
+        ``repo`` is a workspace-relative path to a repository root.  When
+        omitted, the repository enclosing the workspace root is used,
+        which keeps the original single-checkout behaviour.
+        """
         root = self.root
-        repo = self.repo_root()
         empty = {
             "root": str(root),
             "repo_root": None,
@@ -537,19 +626,19 @@ class WorkspaceBrowser:
             "ahead": 0,
             "behind": 0,
             "entries": [],
-            "counts": {
-                "total": 0,
-                "modified": 0,
-                "added": 0,
-                "deleted": 0,
-                "renamed": 0,
-                "untracked": 0,
-                "conflicted": 0,
-            },
+            "counts": _count_statuses([]),
             "truncated": False,
         }
         if repo is None:
+            scope = self._scope_for()
+        else:
+            target = self._resolve(repo, want="dir")
+            scope = self._scope_for(target)
+            if scope is None or scope.repo != target:
+                raise InvalidPath("path is not a git repository root")
+        if scope is None:
             return empty
+        repository = scope.repo
 
         # ``git status`` anchors paths at the repository root, so the call
         # runs there and every path is converted to workspace-relative.
@@ -557,28 +646,27 @@ class WorkspaceBrowser:
             ["status", "--porcelain=v2", "--branch", "-z",
              "--untracked-files=all"],
             timeout=GIT_STATUS_TIMEOUT,
-            root=repo,
+            root=repository,
         )
         branch, head, upstream, ahead, behind, parsed = _parse_status(raw)
-        prefix = "" if root == repo else root.relative_to(repo).as_posix()
         entries: list[dict[str, Any]] = []
         for entry in parsed:
-            local = self._local_path(entry["path"], prefix)
+            local = scope.local_path(entry["path"])
             if local is None:
                 continue
             entry["path"] = local
             if entry["old_path"]:
-                entry["old_path"] = self._local_path(entry["old_path"], prefix)
+                entry["old_path"] = scope.local_path(entry["old_path"])
             entries.append(entry)
 
-        has_head = self._has_head()
-        stats = self._numstat(repo) if has_head else {}
+        has_head = self._has_head(repository)
+        stats = self._numstat(repository) if has_head else {}
         for entry in entries:
             path = entry["path"]
             if entry["status"] == "untracked" or not has_head:
                 additions, deletions, binary = self._count_untracked(path)
             else:
-                repo_rel = self._repo_path(path, prefix)
+                repo_rel = scope.repo_path(path) or ""
                 additions, deletions, binary = stats.get(
                     repo_rel, (None, None, False))
             entry["additions"] = additions
@@ -587,11 +675,7 @@ class WorkspaceBrowser:
             entry["protected"] = is_protected_name(Path(path).name)
 
         entries.sort(key=lambda item: item["path"])
-        counts = {key: 0 for key in empty["counts"]}
-        counts["total"] = len(entries)
-        for entry in entries:
-            if entry["status"] in counts:
-                counts[entry["status"]] += 1
+        counts = _count_statuses(entries)
 
         truncated = len(entries) > MAX_CHANGES
         if truncated:
@@ -599,7 +683,7 @@ class WorkspaceBrowser:
 
         return {
             **empty,
-            "repo_root": str(repo),
+            "repo_root": str(repository),
             "is_git": True,
             "branch": branch,
             "head": head,
@@ -610,6 +694,84 @@ class WorkspaceBrowser:
             "counts": counts,
             "truncated": truncated,
         }
+
+    def discover_repos(self) -> dict[str, Any]:
+        """List the git repositories under the workspace root.
+
+        The scan is shallow (``MAX_REPO_DEPTH``) and stops at the first
+        repository on a path, so nested checkouts are not reported
+        separately.  Every candidate is verified with ``rev-parse
+        --show-toplevel`` and carries a cheap status summary: branch and
+        change counts, but no numstat.
+        """
+        self._repo_roots.clear()
+        root = self.root
+        repos: list[dict[str, Any]] = []
+        truncated = False
+        scanned = 0
+        queue: deque[tuple[Path, int]] = deque([(root, 0)])
+        while queue:
+            directory, depth = queue.popleft()
+            scanned += 1
+            if scanned > MAX_REPO_SCAN:
+                truncated = True
+                break
+            if os.path.lexists(directory / ".git"):
+                repo = self._detect_repo(directory)
+                self._repo_roots[directory] = (repo, time.monotonic())
+                if repo == directory:
+                    repos.append(self._repo_summary(directory))
+                    if len(repos) >= MAX_REPOS:
+                        truncated = True
+                        break
+                continue
+            if depth >= MAX_REPO_DEPTH:
+                continue
+            try:
+                with os.scandir(directory) as entries:
+                    for entry in entries:
+                        if entry.name in HARD_SKIP or \
+                                entry.name in FALLBACK_IGNORE:
+                            continue
+                        if entry.is_symlink() or not entry.is_dir():
+                            continue
+                        queue.append((Path(entry.path), depth + 1))
+            except OSError:
+                continue
+        repos.sort(key=lambda item: item["path"])
+        return {
+            "root": str(root),
+            "repos": repos,
+            "truncated": truncated,
+        }
+
+    def _repo_summary(self, directory: Path) -> dict[str, Any]:
+        """Branch and change counts for one repository, without numstat."""
+        summary: dict[str, Any] = {
+            "path": self._rel(directory, self.root),
+            "name": directory.name or str(directory),
+            "branch": None,
+            "ahead": 0,
+            "behind": 0,
+            "counts": _count_statuses([]),
+            "error": None,
+        }
+        try:
+            raw, _ = self._git_text(
+                ["status", "--porcelain=v2", "--branch", "-z",
+                 "--untracked-files=all"],
+                timeout=GIT_STATUS_TIMEOUT,
+                root=directory,
+            )
+        except GitError as exc:
+            summary["error"] = exc.message
+            return summary
+        branch, _head, _upstream, ahead, behind, parsed = _parse_status(raw)
+        summary["branch"] = branch
+        summary["ahead"] = ahead
+        summary["behind"] = behind
+        summary["counts"] = _count_statuses(parsed)
+        return summary
 
     def _numstat(self, repo: Path) -> dict[str, tuple[int | None, int | None, bool]]:
         """Map repository-relative path -> additions/deletions/binary.
@@ -683,11 +845,13 @@ class WorkspaceBrowser:
         rel = self._rel(target, root)
         if is_protected_name(target.name):
             raise ProtectedFile("this file is not readable from the web UI")
-        repo, prefix = self._repo_context()
-        if repo is None:
-            raise InvalidPath("the workspace is not a git repository")
+        repo_scope = self._scope_for(self._nearest_existing_dir(target))
+        if repo_scope is None:
+            raise InvalidPath("the path is not inside a git repository")
+        repo = repo_scope.repo
 
         old_rel: str | None = None
+        old_target: Path | None = None
         if old_path:
             old_target = self._resolve_loose(old_path)
             if is_protected_name(old_target.name):
@@ -695,17 +859,19 @@ class WorkspaceBrowser:
                     "this file is not readable from the web UI")
             old_rel = self._rel(old_target, root)
 
-        repo_rel = self._repo_path(rel, prefix)
+        repo_rel = target.relative_to(repo).as_posix()
         tracked = self._is_tracked(repo_rel, repo)
-        if not tracked or not self._has_head():
+        if not tracked or not self._has_head(repo):
             if not target.is_file():
                 raise WorkspaceNotFound(f"path does not exist: {rel}")
             return self._untracked_diff(rel, target, effective_context)
 
         args = ["diff", "HEAD", "--no-color", "--no-ext-diff", "-M20%",
                 f"-U{effective_context}", "--", repo_rel]
-        if old_rel:
-            args.append(self._repo_path(old_rel, prefix))
+        if old_rel and old_target is not None:
+            if not old_target.is_relative_to(repo):
+                raise InvalidPath("rename source is in another repository")
+            args.append(old_target.relative_to(repo).as_posix())
         completed = self._git(args, timeout=GIT_DIFF_TIMEOUT, root=repo)
         if completed.returncode not in (0, 1):
             raise GitError(f"git diff failed: {_tail(completed.stderr)}")

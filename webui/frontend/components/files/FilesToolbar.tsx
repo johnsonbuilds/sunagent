@@ -1,15 +1,21 @@
 "use client";
 
 import { RefreshIcon } from "@/components/Icons";
+import RepoPicker from "@/components/files/RepoPicker";
 import { basename } from "@/lib/files";
 import { useI18n } from "@/lib/i18n";
+import type { WorkspaceRepo } from "@/lib/types";
 
 export default function FilesToolbar({
   root,
   tab,
+  repos,
+  repo,
+  reposLoading,
   refreshing,
   includeIgnored,
   hiddenIgnored,
+  onSelectRepo,
   onRefresh,
   onToggleIgnored,
   onExpandAll,
@@ -17,9 +23,13 @@ export default function FilesToolbar({
 }: {
   root: string | null;
   tab: "files" | "changes";
+  repos: WorkspaceRepo[];
+  repo: string | null;
+  reposLoading: boolean;
   refreshing: boolean;
   includeIgnored: boolean;
   hiddenIgnored: number;
+  onSelectRepo: (repo: string) => void;
   onRefresh: () => void;
   onToggleIgnored: () => void;
   onExpandAll: () => void;
@@ -30,9 +40,18 @@ export default function FilesToolbar({
 
   return (
     <div className="files-actions">
-      <span className="files-root" title={root ?? undefined}>
-        {label}
-      </span>
+      {tab === "changes" && repos.length > 0 ? (
+        <RepoPicker
+          repos={repos}
+          value={repo}
+          loading={reposLoading}
+          onChange={onSelectRepo}
+        />
+      ) : (
+        <span className="files-root" title={root ?? undefined}>
+          {label}
+        </span>
+      )}
       {tab === "files" ? (
         <button
           type="button"

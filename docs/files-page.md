@@ -1,23 +1,29 @@
 # Files 页面 — 工作区文件浏览与未提交变更
 
-> 状态：v1 与 v1.1 均已实现（第 12 节）。
-> 范围：`/files` 页面 + `webui/workspace.py` + 4 个只读 API。
+> 状态：v1、v1.1 与多仓库支持（第 13 节）均已实现。
+> 范围：`/files` 页面 + `webui/workspace.py` + 5 个只读 API。
 > v1 非目标：写操作（编辑 / stage / commit / discard）、全局搜索、语法高亮、
 > 图片与 PDF 预览、定时轮询。
 >
 > 实现记录（2026-11）：
-> `webui/workspace.py`、`tests/webui/test_workspace.py`（41 项）、
+> `webui/workspace.py`、`tests/webui/test_workspace.py`（现 55 项，含多仓库用例）、
 > `webui/frontend/views/FilesPage.tsx` 与 `components/files/*`、`lib/useFiles.ts`、`lib/files.ts`。
 > 两处与设计不同的实现细节：
 > 1. `git status` 没有 `--relative`，改为在仓库根运行并把输出路径换算回 workspace；
 > 2. `diff` / `--numstat` 使用 `-M20%`，让「重命名后又编辑」仍能配对成一条 rename diff
 >    （默认 50% 会拆成删除 + 新增，丢失行数）。
+>
+> 多仓库（2026-12）：`<SUNAGENT_ROOT>/workspace` 是沙箱，根目录本身不一定是仓库，
+> 其下可以并列多个 checkout。变更 tab 改为「发现仓库 + 单选仓库」，文件 tab 在
+> 仓库目录行显示分支/变更数并可跳转；详见第 13 节。
 
 ## 1. 目标
 
 - `/files` 页面顶部两个 tab：**文件**、**未提交变更**。
 - 文件 tab：首屏只列工作区根目录一层；点目录才请求下一级；点文件在右侧预览文本。
 - 变更 tab：树形展示未提交文件，按目录分组，**目录默认折叠**；点文件查看 unified diff。
+- 多仓库：变更 tab 顶部用仓库选择器切换 workspace 下的 git 仓库；文件 tab 的仓库目录行
+  显示分支与变更数，并提供「查看变更」入口。
 - 与 agent 的文件工具看到同一个根：`storage.workspace_dir()`，即 `<SUNAGENT_ROOT>/workspace`。
 - 保持现有架构：Next.js 静态导出 + FastAPI 托管 + Basic Auth，v1 前后端都不新增依赖
   （v1.1 的语法高亮会引入一个前端依赖，见第 12 节）。
@@ -31,6 +37,10 @@
 | 读能力 | 只读，直读文件系统 | 不需要经过 agent 工具层；写操作涉及 index 锁、并发、审计，单独一期 |
 | 文件树加载 | 懒加载，一次一层 | 仓库外还有 `jobs/`（21G）、`workspace/`（202M）等目录，全量扫描不可接受 |
 | 变更展示 | 目录树，默认折叠 | 用户指定的交互；带「全部展开 / 折叠」补偿深路径 |
+| 变更范围 | 按仓库，不按任意目录过滤 | `status` / `diff` / `numstat` / rename 配对都是仓库级语义；目录过滤会产生部分变更和统计错位 |
+| 多仓库入口 | 仓库发现 + 单选选择器 | 现有 `ChangesTree` / `DiffView` 是单仓库模型，单选可 100% 复用；聚合视图留待后续 |
+| 仓库发现 | 深度 ≤3，遇 `.git` 停止，跳过 `HARD_SKIP` / `FALLBACK_IGNORE` / 符号链接，上限 50 | 沙箱不是项目索引；避免扫描 `node_modules` 等大目录 |
+| 默认仓库 | URL → 当前查看文件 → localStorage → 唯一 → 有变更 → 第一个 | 文件上下文优先于上次选择；选择器/URL 的显式选择会「钉住」，不被切 tab 抢走 |
 | 变更深度 | L2：列表 + 状态 + `+/-` + diff | 覆盖「看未提交改动」的核心需求 |
 | 刷新 | 进入页面 + 切 tab + 手动刷新按钮 | 去掉轮询：数据变化低频且由用户驱动，避免后台反复 spawn git |
 | 搜索 | v1 不做 | 懒加载树 + 全局搜索是两套数据模型，先不引入 |
@@ -72,17 +82,21 @@ FilesPage (client)
   │    ├─ GET /api/workspace/tree?path=src&ignored=0   → 单层条目
   │    └─ GET /api/workspace/file?path=src/a.py        → 文本预览
   └─ 变更 tab
-       ├─ GET /api/workspace/changes                   → 扁平状态 entries
-       └─ GET /api/workspace/diff?path=src/a.py        → 结构化 hunks
+       ├─ GET /api/workspace/repos                     → 仓库列表 + 分支/计数
+       ├─ GET /api/workspace/changes?repo=alpha        → 扁平状态 entries
+       └─ GET /api/workspace/diff?path=alpha/src/a.py  → 结构化 hunks
 
 FastAPI (webui/server.py)
   └─ WorkspaceBrowser (webui/workspace.py)
        ├─ 路径 resolve + containment
-       ├─ 忽略判定（git check-ignore，非 git 时内置兜底）
+       ├─ 仓库归属（_RepoScope / repo_for，支持两种拓扑）
+       ├─ 仓库发现（discover_repos，浅扫描）
+       ├─ 忽略判定（git check-ignore，按目录所属仓库）
        ├─ 读文件（大小 / 二进制 / 截断 / 敏感文件）
        └─ git 子进程（status --porcelain=v2 / diff / numstat）
 
 浏览根 = storage.workspace_dir()（<SUNAGENT_ROOT>/workspace）
+仓库拓扑 = workspace 在仓库内（旧单 checkout）或仓库在 workspace 内（多 checkout）
 ```
 
 ## 5. 后端设计
@@ -97,10 +111,12 @@ class WorkspaceBrowser:
     @property
     def root(self) -> Path: ...            # storage.workspace_dir()，resolve 后
     @property
-    def repo_root(self) -> Path | None:    # git rev-parse --show-toplevel；非 git 返回 None
+    def repo_root(self) -> Path | None:    # workspace 根所属仓库；非 git 返回 None
+    def repo_for(self, directory: Path | None = None) -> Path | None: ...
     def list_dir(self, path: str, include_ignored: bool = False) -> dict: ...
     def read_file(self, path: str) -> dict: ...
-    def changes(self) -> dict: ...
+    def changes(self, repo: str | None = None) -> dict: ...
+    def discover_repos(self) -> dict: ...
     def diff(self, path: str, old_path: str | None = None) -> dict: ...
 ```
 
@@ -109,8 +125,11 @@ class WorkspaceBrowser:
 | 函数 | 说明 |
 |---|---|
 | `_resolve(path)` | `PurePosixPath` 拒绝绝对路径、`..`、NUL；`resolve()` 后必须 `is_relative_to(root)`；符号链接按真实路径判断，越界拒绝 |
-| `_git(args, timeout)` | 固定参数数组、`-C <root>`、`--no-pager`、`GIT_OPTIONAL_LOCKS=0`、`LC_ALL=C`；不用 shell；status 超时 5s，diff 超时 10s |
-| `_ignored_set(paths)` | 批量 `git -C <repo> check-ignore --stdin -z`；非 git 时用内置兜底 |
+| `_RepoScope` | 仓库与 workspace 的双向路径映射；`workspace_prefix` / `repo_prefix` 覆盖两种拓扑 |
+| `repo_for(dir)` | `git -C <dir> rev-parse --show-toplevel`；正结果常驻缓存，负结果 TTL 5s |
+| `discover_repos()` | 浅扫描 `.git`（目录或文件），校验 toplevel == 候选，附 branch/counts |
+| `_git(args, timeout)` | 固定参数数组、`-C <repo>`、`--no-pager`、`GIT_OPTIONAL_LOCKS=0`、`LC_ALL=C`；不用 shell；status 超时 5s，diff 超时 10s |
+| `_ignored(paths, dir)` | 批量 `git -C <dir 所属仓库> check-ignore --stdin -z`；非 git 时用内置兜底 |
 | `_parse_status(raw)` | porcelain v2 `-z` 解析 |
 | `_parse_diff(text)` | unified diff → 结构化 hunks（带 old/new 行号） |
 | `_decode_text(raw)` | 前 8KB 含 NUL → binary；UTF-8 严格解码失败 → binary |
@@ -121,10 +140,19 @@ class WorkspaceBrowser:
   `expanduser().resolve()`。
   显式传入的 `root`（测试）优先。**每次请求现读**，改 `SUNAGENT_ROOT` 不需要重启。
 - API 路径统一为 **posix 相对路径**，`""` 表示根；URL 编码交给前端 `encodeURIComponent`。
-- `repo_root`：`git rev-parse --show-toplevel`。workspace 是仓库子目录时也必须工作：
-  git 命令统一在仓库根运行（`status` 的 porcelain 输出锚定仓库根，且它没有
-  `--relative` 选项），再按 workspace 前缀过滤并换算成「相对 workspace root」。
-- 非 git 目录：`changes()` 返回 `is_git:false`，不使用 5xx。
+- 仓库归属：`repo_for(dir)` 返回 `dir` 的最近仓库。两种拓扑都必须工作：
+  1. workspace 在仓库内（旧单 checkout）：repo-relative = `workspace_prefix + rel`；
+  2. 仓库在 workspace 内（多 checkout）：workspace-relative = `repo_prefix + repo_rel`。
+  `_RepoScope` 封装这层换算；git 命令统一在仓库根运行（`status` 的 porcelain
+  输出锚定仓库根，且它没有 `--relative` 选项），再换算成「相对 workspace root」。
+- 仓库发现：`discover_repos()` 从 workspace 根做深度 ≤3 的 BFS，遇到 `.git`（目录或
+  文件，兼容 worktree/submodule）即记录并停止下钻；跳过 `HARD_SKIP` / `FALLBACK_IGNORE`
+  和符号链接；上限 50 个仓库、5000 个目录。每个候选再用 `rev-parse --show-toplevel`
+  校验 `toplevel == 候选`，避免误报。
+- 缓存：`repo_for` 的正结果常驻；负结果 5s 过期，`discover_repos()` 开始时清空，
+  这样 agent 运行中 `git init` / `git clone` 不需要重启服务。
+- 非 git 目录：`changes()` 返回 `is_git:false`，不使用 5xx；显式传 `repo` 时，目录不存在
+  返回 404，存在但不是仓库根返回 400。
 
 ### 5.3 忽略与敏感文件
 
@@ -160,10 +188,14 @@ class WorkspaceBrowser:
 
 ### 5.4 git 命令
 
+以下命令中的 `<repo>` 是「目标仓库根」：`changes(repo)` 使用显式选中的仓库，
+`changes()` 使用 workspace 根所属仓库；`diff` 从文件路径的最近存在祖先反推仓库，
+因此多仓库 workspace 下每个文件都能找到自己的仓库。
+
 **状态**：
 
 ```
-git -C <repo_root> status --porcelain=v2 --branch -z --untracked-files=all
+git -C <repo> status --porcelain=v2 --branch -z --untracked-files=all
 ```
 
 （`status` 没有 `--relative`；先按仓库根取路径，再换算到 workspace。）
@@ -178,7 +210,7 @@ git -C <repo_root> status --porcelain=v2 --branch -z --untracked-files=all
 **增删行数**：
 
 ```
-git -C <repo_root> diff HEAD --numstat -z -M20%
+git -C <repo> diff HEAD --numstat -z -M20%
 ```
 
 - `-z` 下重命名格式为 `add\tdel\t\0old\0new\0`，单独解析。
@@ -188,7 +220,7 @@ git -C <repo_root> diff HEAD --numstat -z -M20%
 **diff**：
 
 ```
-git -C <repo_root> diff HEAD --no-color --no-ext-diff -M20% -U3 -- <repo_path> [<repo_old_path>]
+git -C <repo> diff HEAD --no-color --no-ext-diff -M20% -U3 -- <repo_path> [<repo_old_path>]
 ```
 
 - 传 `old_path` 才能在 rename 时正确配对。
@@ -266,12 +298,51 @@ git -C <repo_root> diff HEAD --no-color --no-ext-diff -M20% -U3 -- <repo_path> [
 - `binary:true` → `content:null`、`lines:null`。
 - 403 敏感文件；404 不存在；400 传入目录或路径非法。
 
-#### `GET /api/workspace/changes`
+#### `GET /api/workspace/repos`
+
+发现 workspace 下的 git 仓库。无参数。
 
 ```json
 {
-  "root": "/root/sunagent",
-  "repo_root": "/root/sunagent",
+  "root": "/root/.sunagent/workspace",
+  "repos": [
+    {
+      "path": "sunagent",
+      "name": "sunagent",
+      "branch": "main",
+      "ahead": 0,
+      "behind": 0,
+      "counts": {
+        "total": 3,
+        "modified": 2,
+        "added": 0,
+        "deleted": 0,
+        "renamed": 0,
+        "untracked": 1,
+        "conflicted": 0
+      },
+      "error": null
+    }
+  ],
+  "truncated": false
+}
+```
+
+- `path` 为 workspace 相对路径；workspace 根本身是仓库时返回 `""`。
+- 每个仓库只跑一次 `status --porcelain=v2 --branch -z`，不跑 numstat；`counts` 与
+  `changes` 同形，用于选择器展示和「优先选有变更仓库」的默认逻辑。
+- 单个仓库 status 失败时 `error` 带原因，不影响其他仓库；扫描被截断时 `truncated:true`。
+
+#### `GET /api/workspace/changes`
+
+| 参数 | 类型 | 默认 | 说明 |
+|---|---|---|---|
+| `repo` | string | 不传 | workspace 相对的仓库根；不传时用 workspace 根所属仓库（旧行为） |
+
+```json
+{
+  "root": "/root/.sunagent/workspace",
+  "repo_root": "/root/.sunagent/workspace/sunagent",
   "is_git": true,
   "git_error": null,
   "branch": "main",
@@ -281,7 +352,7 @@ git -C <repo_root> diff HEAD --no-color --no-ext-diff -M20% -U3 -- <repo_path> [
   "behind": 0,
   "entries": [
     {
-      "path": "src/a.py",
+      "path": "sunagent/src/a.py",
       "old_path": null,
       "status": "modified",
       "staged": true,
@@ -346,7 +417,9 @@ v1 固定 3 行上下文。v1.1 会追加向后兼容的 `context` / `full` 参�
 | 路径越界 / 参数非法（文件当目录、目录当文件） | 400 |
 | 敏感文件 | 403 |
 | 文件或目录不存在 | 404 |
-| 非 git 仓库 | 200 + `is_git:false`，不是错误 |
+| `repo` 存在但不是仓库根 | 400 |
+| `repo` 不存在 | 404 |
+| 非 git 仓库（未传 `repo`） | 200 + `is_git:false`，不是错误 |
 | git 不存在 / 超时 / 非零退出 | 500，`detail` 带截断的 stderr |
 | 二进制 / 超大 / 截断 | 200 + 标志位 |
 
@@ -360,7 +433,7 @@ def create_app(store=None, board=None, *, workspace: WorkspaceBrowser | None = N
     ...
 ```
 
-四个端点注册在 board 端点之后、静态 catch-all 之前。
+五个端点注册在 board 端点之后、静态 catch-all 之前。
 测试通过 `create_app(..., workspace=WorkspaceBrowser(tmp))` 指向临时 git 仓库，
 不触碰真实工作区；既有测试调用不受影响（默认参数）。
 
@@ -375,7 +448,8 @@ def create_app(store=None, board=None, *, workspace: WorkspaceBrowser | None = N
       [文件]  [变更 3]
     </div>
     <div class="files-actions">
-      <span class="files-root">sunagent</span>
+      <span class="files-root">workspace</span>              ← 文件 tab
+      <select class="files-repo-picker">alpha · main · 3</select>  ← 变更 tab
       <button 刷新 />
       <toggle 显示忽略文件 />        ← 仅文件 tab
     </div>
@@ -400,8 +474,12 @@ def create_app(store=None, board=None, *, workspace: WorkspaceBrowser | None = N
 | `/files` | 默认「文件」tab，根目录，无选中 |
 | `/files?tab=files&path=src` | 文件 tab，选中目录或文件 |
 | `/files?tab=changes&path=src/a.py` | 变更 tab，打开该文件的 diff |
+| `/files?tab=changes&repo=alpha&path=alpha/src/a.py` | 变更 tab，选中 `alpha` 仓库并打开该文件的 diff |
+| `/files?tab=files&path=alpha/src/a.py` | 文件 tab，深链到子仓库内的文件 |
 
 - 不传 `tab` 默认 `files`。
+- `repo` 为 workspace 相对仓库根；`repo=`（空值）表示 workspace 根本身是仓库。
+  不传 `repo` 时按默认优先级选仓库，详见第 13 节。
 - 切 tab 用 `history.pushState`（后退可回上一个 tab）。
 - 选中/打开文件或目录用 `history.replaceState`（避免后退键在几十个文件里倒退，和聊天 `?session=` 策略一致）。
 - **不使用 `useSearchParams`**：静态导出 + prerender 有 Suspense 限制。
@@ -417,16 +495,17 @@ def create_app(store=None, board=None, *, workspace: WorkspaceBrowser | None = N
 
 | 触发 | 行为 |
 |---|---|
-| 进入 / 重新回到 Files 页面（组件挂载） | 按 URL 加载当前 tab 数据；另外静默拉一次 changes，仅用于 tab 的变更计数徽标 |
+| 进入 / 重新回到 Files 页面（组件挂载） | 先拉 `repos` 发现仓库；选定仓库后再拉 `changes`，用于 tab 的变更计数徽标 |
 | 切到「文件」tab | 使用已缓存的树，不重新请求（保留展开状态与滚动位置） |
-| 切到「变更」tab | 拉一次 changes；若当前有打开的 diff，同步重拉 diff |
-| 点刷新按钮 | 文件 tab：并发重拉所有已展开目录 + 当前选中文件；变更 tab：重拉 changes + 当前 diff。刷新时不清空已有内容，只显示轻量 loading |
+| 切到「变更」tab | 重拉 `repos` 与当前仓库的 changes；若当前有打开的 diff，同步重拉 diff |
+| 点刷新按钮 | 文件 tab：并发重拉所有已展开目录 + 当前选中文件；变更 tab：重拉 `repos` + 当前仓库 changes + 当前 diff。刷新时不清空已有内容，只显示轻量 loading |
 | 展开目录 / 打开文件 | 按需请求，不做额外刷新 |
 | 定时器 / 窗口 focus / run.completed | 不做 |
 
 已知且可接受的行为：
 
 - 停留在文件 tab 时 agent 改了文件，页面不会自动更新，需要点刷新。
+- 文件 tab 的变更徽标只反映**当前选中仓库**，与变更 tab 的列表严格 1:1；其他仓库的徽标不显示。
 - 变更徽标在进入页面时是准的；之后切到变更 tab 或点刷新才更新。
 - 在 `/files` 上重复点击同一个导航项不会重挂，也不会刷新 —— 用刷新按钮。
 
@@ -436,6 +515,8 @@ def create_app(store=None, board=None, *, workspace: WorkspaceBrowser | None = N
 - 点目录：首次点击拉取 `tree?path=<dir>`，写入缓存并展开；再次点击折叠（不重复请求）。
 - 点文件：选中 → 右侧拉 `file`；同时 `history.replaceState` 更新 `?path=`。
 - 目录行：chevron + folder 图标；文件行：file 图标 + 人类可读大小。
+- 仓库根目录行额外显示分支徽标（`BranchIcon` + 分支名 + 变更数），右侧有一个「查看变更」
+  按钮（`ChevronIcon`），点击直接切到变更 tab 并选中该仓库；点行本身仍然是展开/折叠。
 - `protected` 文件显示锁图标；点击只显示提示，不发内容请求。
 - 空目录显示「空目录」；加载中显示骨架行；失败显示行内「重试」。
 - 深链 `?path=src/a.py`：启动时逐级展开祖先目录（串行拉取），再选中文件。
@@ -444,14 +525,19 @@ def create_app(store=None, board=None, *, workspace: WorkspaceBrowser | None = N
 
 ### 6.5 变更 tab 交互
 
-- `changes` 返回扁平 entries，前端 `buildChangeTree()` 按路径分组。
+- 顶部仓库选择器：`名称 · 分支 · 变更数`；切换仓库清空当前 diff 并重拉 changes。
+- 默认仓库优先级：URL `?repo=` → 当前查看文件所属仓库 → localStorage 上次选择 →
+  唯一仓库 → 有变更的仓库 → 第一个。选择器/URL 的显式选择会钉住，切 tab 不被文件上下文抢走。
+- `changes` 返回扁平 entries（workspace 相对路径），前端 `buildChangeTree()` 按路径分组；
+  选中仓库的顶层目录会自动展开，不剥离路径，保证 diff / 「在文件 tab 中打开」零改动。
 - **默认全部目录折叠**：只渲染根级目录 + 根级文件；目录行右侧显示子树内变更文件数。
 - 点目录展开/折叠；点文件在右侧拉 diff。
 - 文件行：状态字母徽标（M / A / D / R / ? / U）+ `+3 −1` + 文件名；
   重命名显示 `old → new`。
 - 顶部摘要：分支名、`ahead/behind`、变更总数、最后刷新时间；
-  非 git 时显示「当前工作区不是 git 仓库」。
+  没有仓库时显示「当前工作区下未发现 git 仓库」，有仓库但尚未选中时显示「请选择仓库」。
 - 空态：「工作区干净，没有未提交的变更」。
+- 仓库被删/失效：toast 提示「该仓库已不存在」，刷新仓库列表并回退到可用仓库，不叠弹框。
 - 提供「全部展开 / 全部折叠」按钮，补偿深路径下默认折叠的查找成本。
 - diff 面板头部：路径、状态、staged/unstaged 标签、重命名的旧路径；
   「在文件 tab 中打开」按钮（删除文件不显示）。
@@ -491,7 +577,10 @@ useFileTree({ includeIgnored }) => {
 
 useFilePreview(path: string | null) => { data, loading, error, reload() }
 
-useChanges() => { data, loading, error, refresh() }
+useRepos() => { data, loading, error, refresh() }
+
+useChanges(repo: string | null, enabled = true) => { data, loading, error, refresh() }
+// repo=null 且 enabled=true 时请求不带参数的 /changes（旧单 checkout 行为）
 
 useFileDiff(path: string | null, oldPath: string | null) =>
   { data, loading, error, reload() }
@@ -508,8 +597,9 @@ useFileDiff(path: string | null, oldPath: string | null) =>
 |---|---|---|
 | `views/FilesPage.tsx` | 页面骨架、tab、URL 同步、布局、选中态编排 | 160 |
 | `components/files/FilesTabs.tsx` | tablist + 变更计数徽标 | 50 |
-| `components/files/FilesToolbar.tsx` | 根路径、刷新、显隐忽略、全展开/折叠 | 90 |
-| `components/files/FileTree.tsx` | 懒加载树、递归行、键盘焦点 | 220 |
+| `components/files/FilesToolbar.tsx` | 根路径 / 仓库选择器、刷新、显隐忽略、全展开/折叠 | 110 |
+| `components/files/RepoPicker.tsx` | 变更 tab 的仓库下拉（名称 · 分支 · 变更数） | 40 |
+| `components/files/FileTree.tsx` | 懒加载树、递归行、仓库徽标/跳转入口 | 250 |
 | `components/files/TreeRow.tsx` | 通用行（缩进、chevron、图标、名称、元信息） | 80 |
 | `components/files/FilePreview.tsx` | 文件头 + 行号文本 + 二进制/截断/受保护态 | 140 |
 | `components/files/ChangesTree.tsx` | 变更树（默认折叠）、摘要、空态 | 180 |
@@ -539,11 +629,12 @@ useFileDiff(path: string | null, oldPath: string | null) =>
 `filesTabFiles` / `filesTabChanges` / `filesRefresh` / `filesShowIgnored` /
 `filesHideIgnored` / `filesHiddenIgnored` / `filesEmptyDir` / `filesEmptyFile` /
 `filesProtected` / `filesBinary` / `filesTruncated` / `filesCopyPath` /
-`filesCopied` / `filesOpenInFiles` / `filesNotGitRepo` / `filesNoChanges` /
+`filesCopied` / `filesOpenInFiles` / `filesNoChanges` /
 `filesBranch` / `filesAheadBehind` / `filesStaged` / `filesUnstaged` /
 `filesExpandAll` / `filesCollapseAll` / `filesConflictDiff` / `filesDiffBinary` /
 `filesLoadFailed` / `filesRetry` / `filesChangedOnDisk` / `filesBack` /
-`filesWorkspaceRoot` / `statusModified` … `statusConflicted`
+`filesWorkspaceRoot` / `filesRepoLabel` / `filesSelectRepo` / `filesNoRepos` /
+`filesRepoGone` / `filesOpenRepoChanges` / `statusModified` … `statusConflicted`
 
 ## 7. 改动清单
 
@@ -553,6 +644,7 @@ useFileDiff(path: string | null, oldPath: string | null) =>
 - `tests/webui/test_workspace.py`
 - `webui/frontend/lib/useFiles.ts`
 - `webui/frontend/lib/files.ts`
+- `webui/frontend/components/files/RepoPicker.tsx`
 - `webui/frontend/components/files/*.tsx`（8 个）
 - 本文档
 
@@ -645,6 +737,9 @@ v1 验收通过后再排 v1.1 的三项增强（第 12 节），不占用上述�
 - 目录展开 / 折叠、忽略开关、刷新、深链、tab 切换与后退行为符合第 6.3 节。
 - 文本预览、二进制提示、截断提示、受保护文件提示。
 - 变更 tab 默认折叠且计数正确；重命名、删除、未跟踪、冲突都有正确展示。
+- 多仓库 workspace：仓库选择器列出每个仓库的分支/变更数；切换仓库后 diff 与徽标同步。
+- 文件 tab 的仓库目录行显示分支/变更数；点击入口切到对应仓库的变更 tab；点行仍然展开。
+- 默认仓库顺序、切 tab 跟随当前文件、显式选择钉住、仓库被删 toast + 回退均符合第 13 节。
 - diff 行号、hunk 头、增删色正确；二进制与截断有提示。
 - 非 git 工作区、git 命令失败都有可读提示，不白屏。
 - 窄屏、dark / light、中英文均正常。
@@ -792,3 +887,98 @@ git 状态着色和目录计数。下面各节保留原始设计，并在末尾�
 
 **统一验收**：第 11 节 v1 清单重跑不回归；新增交互按第 9.2 节的方式手动走查；
 构建产物中高亮语言按需分 chunk，首屏体积不因本阶段明显上涨。
+
+## 13. 多仓库工作区（2026-12）
+
+### 13.1 背景
+
+`SUNAGENT_ROOT/workspace` 是 agent 的沙箱，不是代码仓库：根目录下同时放着
+`sunagent/`、`sunagent-browser/` 等独立 checkout，根目录本身没有 `.git`。
+v1 的 `changes()` 只问「workspace 根所属仓库」，因此在默认布局下永远返回
+`is_git:false`，变更 tab 只能显示「当前工作区不是 git 仓库」。
+
+结论：变更必须按仓库展示，不能按任意目录过滤。`git status` / `diff` / `numstat` /
+rename 配对都以仓库根为锚，目录过滤只会得到「部分变更」和统计错位；多仓库入口
+应当是「发现仓库 + 单选」，而不是在变更模式里再放一棵目录树。
+
+### 13.2 后端
+
+**仓库归属**：`_RepoScope(repo, workspace_prefix, repo_prefix)` 统一两种拓扑：
+
+| 拓扑 | 例子 | 换算 |
+|---|---|---|
+| workspace 在仓库内 | 旧单 checkout / 测试 | repo-relative = `workspace_prefix + rel` |
+| 仓库在 workspace 内 | `<ROOT>/workspace/sunagent` | workspace-relative = `repo_prefix + repo_rel` |
+| 相等 | workspace 根就是仓库 | 恒等 |
+
+`repo_for(dir)` 对给定目录跑一次 `git rev-parse --show-toplevel`；正结果常驻缓存，
+负结果 5s 过期。`list_dir()` 的 `repo_root` / `is_git` 与 `_ignored()` 都改为使用
+「被浏览目录的最近仓库」，因此子仓库自己的 `.gitignore` 立即生效。
+
+**发现**：`discover_repos()` 从 workspace 根 BFS，深度 ≤3；遇到 `.git`（目录或文件）
+即记录并停止下钻；跳过 `HARD_SKIP` / `FALLBACK_IGNORE` 和符号链接；上限 50 个仓库、
+5000 个目录。每个候选再用 `rev-parse --show-toplevel` 校验 `toplevel == 候选`。
+每个仓库只跑一次 `status --porcelain=v2 --branch -z --untracked-files=all` 产出
+branch/counts，不跑 numstat。扫描开始时清空仓库缓存，agent 运行中 `git init` /
+`git clone` 不需要重启服务。
+
+**changes(repo)**：`repo` 必须是仓库根。不存在 → 404；存在但不是根 → 400；不传时
+保持旧行为（workspace 根所属仓库）。entries 始终是 workspace 相对路径，
+`root` 仍是 workspace 根，`repo_root` 是选中仓库。
+
+**diff**：从文件路径的最近存在祖先反推仓库，用 `target.relative_to(repo)` 计算
+pathspec；删除文件也能工作。跨仓库 rename 明确报 400。这样多仓库下每个文件都能
+找到自己的仓库，不依赖前端传参。
+
+**顺带修复**：`_has_head()` 原来固定用 `self.root` 跑 `rev-parse --verify HEAD`，
+在根目录不是仓库时会恒为 false，导致 `changes()` 跳过 numstat、`diff()` 全部退化成
+untracked。现在改为 `_has_head(repo)`。
+
+### 13.3 前端
+
+**选择器**：变更 tab 工具栏的 `RepoPicker`，显示 `名称 · 分支 · 变更数`。
+没有仓库时显示可点击的仓库列表；完全没有仓库时显示「未发现 git 仓库」。
+
+**默认仓库优先级**：
+
+1. URL `?repo=`；
+2. 当前查看文件所属仓库（文件 tab 的选中文件或路径）；
+3. `localStorage` 的 `sunagent.repo`；
+4. 唯一仓库；
+5. 有变更的仓库（`counts.total > 0`，多个时按路径顺序）；
+6. 第一个仓库。
+
+选择器/URL 的显式选择会「钉住」；默认推导不钉住。因此从文件 tab 打开另一个仓库的
+文件再切到变更 tab 会跟随该文件；明确选过的仓库不会被抢走。
+
+**路径与树**：entries 保持 workspace 相对路径，`ChangesTree` / `DiffView` /
+`indexChanges` / 「在文件 tab 中打开」零改动。选中仓库时自动把仓库顶层节点加入
+`expanded`，避免为了去掉前缀而重写节点路径。
+
+**URL 与历史**：`?repo=` 与 `?tab=` / `?path=` 一起写入 history；`popstate` 还原。
+仓库切换清空当前 diff；仓库被删/失效时 toast「该仓库已不存在」，刷新仓库列表并
+回退到可用仓库，不叠弹框。
+
+**文件 tab**：仓库根目录行显示分支徽标（`BranchIcon` + 分支名 + 变更数）和
+「查看变更」按钮；点行仍然展开/折叠，点按钮切到变更 tab 并选中该仓库。文件 tab 的
+变更徽标只反映当前选中仓库，与变更 tab 的列表严格 1:1。
+
+### 13.4 非目标与已知近似
+
+- 不做「全部仓库」聚合视图；后续可在选择器里加 `All`，顶层按仓库分组。
+- 不做子目录级变更过滤；目录入口只用于文件 tab 浏览。
+- 「最近活动仓库」用「有变更」近似，没有新增 `.git/index` mtime 字段。
+- 仓库发现只返回 workspace 内部的仓库；旧拓扑「workspace 是外层仓库子目录」
+  不出现在列表里，前端在列表为空时回退到不带 `repo` 的 `/changes`，保持可用。
+- 嵌套仓库（仓库内的仓库）不单独列出；发现到第一个仓库即停止下钻。
+
+### 13.5 验证
+
+- `tests/webui/test_workspace.py` 55 项：仓库发现/深度/跳过/符号链接/根仓库、
+  负缓存刷新、按仓库 changes、非仓库根校验、子仓库 `.gitignore`、跨仓库 diff、
+  删除文件 diff、两个新 API 用例。
+- `uv run pytest -q`：1115 passed / 2 skipped。
+- `npm run typecheck`、`npm run build` 通过。
+- 真实双仓库 workspace 的 Playwright 走查：选择器列表与默认仓库、文件→变更跟随、
+  钉住、diff URL/内容、深链恢复、失效仓库 toast + 回退、文件 tab 仓库徽标与入口、
+  点行展开不跳转。

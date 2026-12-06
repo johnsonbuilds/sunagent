@@ -180,8 +180,9 @@ under `harnesses/archived/` never appear in the picker.
 | `POST` | `/api/observation/refresh` | rebuild the in-memory run index |
 | `GET` | `/api/workspace/tree` | one directory level of the workspace (`path`, `ignored`) |
 | `GET` | `/api/workspace/file` | text preview of one file (`path`) |
-| `GET` | `/api/workspace/changes` | uncommitted changes from `git status` |
-| `GET` | `/api/workspace/diff` | one file's diff against `HEAD` (`path`, optional `old_path`, `context`, `full`) |
+| `GET` | `/api/workspace/repos` | git repositories discovered under the workspace root (path, branch, change counts) |
+| `GET` | `/api/workspace/changes` | uncommitted changes from `git status` (`repo` selects a repository root) |
+| `GET` | `/api/workspace/diff` | one file's diff against `HEAD` (`path`, optional `old_path`, `context`, `full`); the repository is inferred from the path |
 
 The event stream replays the recent frames of a session before switching to
 live delivery, and honours `Last-Event-ID`, so a browser that reconnects
@@ -195,7 +196,15 @@ resumes where it left off instead of starting from a blank transcript.
 * **Tree** requests are one level at a time; the browser never scans
   recursively. Entries report `type`, `size`, `mtime`, `ignored` and
   `protected`.
-* **Ignored** entries come from `git check-ignore`, plus a fixed list of
+* **Repositories** are discovered under the root (depth ≤3, stop at the
+  first `.git`, skip runtime directories and symlinks, cap 50).
+  `GET /api/workspace/repos` returns each repo's path, branch and change
+  counts; the Changes tab selects one and `changes?repo=` scopes the
+  status/diff calls. The Files tab marks repo roots with a branch badge
+  and a "view changes" shortcut. `changes` without `repo` keeps the
+  original single-checkout behaviour.
+* **Ignored** entries come from `git check-ignore` for the nearest
+  repository of the directory being listed, plus a fixed list of
   runtime/output directories (`workspace/`, `jobs/`, `.outputs/`, …) that
   stays hidden even when tracked. `.git`, `.venv`, `node_modules`,
   `__pycache__` and `.next` are never listed. `?ignored=true` reveals the
@@ -214,9 +223,10 @@ resumes where it left off instead of starting from a blank transcript.
 * **Paths** are POSIX paths relative to the root; escapes, absolute paths,
   hard-skipped directories and symlinks are rejected.
 * **Changes** use `git status --porcelain=v2 --branch -z
-  --untracked-files=all`; a workspace that is a subdirectory of a
-  repository is handled with repository-relative git calls and local
-  paths in the response.
+  --untracked-files=all`; both topologies work (the workspace inside a
+  repository, or a repository inside the workspace) with
+  repository-relative git calls and workspace-relative paths in the
+  response.
 * **Refresh** is explicit: on page entry, on switching to the Changes tab,
   and on the refresh button. There is no polling, watcher or SSE.
 
