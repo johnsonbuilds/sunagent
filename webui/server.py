@@ -158,6 +158,7 @@ class PatchSessionRequest(BaseModel):
     title: str | None = Field(default=None, max_length=200)
     model: str | None = None
     harness: str | None = None
+    pinned: bool | None = None
 
 
 class CreateSessionRequest(BaseModel):
@@ -466,7 +467,11 @@ def create_app(store: SessionStore | None = None,
             session.model = payload.model
         if harness_changed:
             session.harness = payload.harness
-        session.updated_at = time.time()
+        if payload.pinned is not None:
+            session.pinned = payload.pinned
+        # Pinning is not activity: it must not reorder the unpinned list.
+        if payload.title is not None or payload.model or harness_changed:
+            session.updated_at = time.time()
         sessions.save(session)
         return _session_detail(session)
 

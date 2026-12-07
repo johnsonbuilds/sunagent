@@ -34,6 +34,7 @@ export interface SessionSummary {
   harness?: string | null;
   harness_locked?: boolean;
   origin?: string | null;
+  pinned?: boolean;
   target?: Record<string, unknown> | null;
   report_segment_id?: string | null;
 }

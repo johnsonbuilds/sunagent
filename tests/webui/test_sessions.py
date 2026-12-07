@@ -257,6 +257,54 @@ class SessionStoreTests(unittest.TestCase):
             listed = store.list()
             self.assertEqual(listed[0].id, second.id)
 
+    def test_pinning_round_trips_through_disk(self) -> None:
+        with TemporaryDirectory() as root:
+            store = SessionStore(Path(root))
+            session = store.create()
+            session.append_user_message("Hello there")
+            session.pinned = True
+            store.save(session)
+
+            reloaded = SessionStore(Path(root))
+            reloaded.load()
+            restored = reloaded.get(session.id)
+
+            self.assertIsNotNone(restored)
+            self.assertTrue(restored.pinned)
+            self.assertTrue(restored.summary()["pinned"])
+
+    def test_a_legacy_record_is_not_pinned(self) -> None:
+        with TemporaryDirectory() as root:
+            path = Path(root) / "sess-legacy.json"
+            path.write_text(json.dumps({
+                "id": "sess-legacy", "title": "Old",
+                "created_at": 0.0, "updated_at": 0.0,
+                "segments": [{"id": "s1", "type": "user", "content": "hi"}],
+                "messages": [],
+            }), encoding="utf-8")
+
+            store = SessionStore(Path(root))
+            store.load()
+
+            self.assertFalse(store.get("sess-legacy").pinned)
+
+    def test_pinned_sessions_are_listed_before_newer_ones(self) -> None:
+        with TemporaryDirectory() as root:
+            store = SessionStore(Path(root))
+            older = store.create()
+            older.append_user_message("Older")
+            store.save(older)
+            newer = store.create()
+            newer.append_user_message("Newer")
+            store.save(newer)
+            newer.updated_at = older.updated_at + 10
+            older.pinned = True
+
+            listed = store.list()
+
+            self.assertEqual([item.id for item in listed],
+                             [older.id, newer.id])
+
     def test_listing_survives_concurrent_creates_and_deletes(self) -> None:
         store = SessionStore(Path("/tmp/does-not-matter"))
         for index in range(20):
@@ -292,6 +340,61 @@ class SessionStoreTests(unittest.TestCase):
                 thread.join()
         self.assertTrue(done.is_set())
         self.assertEqual(len(listed), 20)
+
+
+class SessionRouteTests(unittest.TestCase):
+    """The PATCH route is how the sidebar pins and renames a conversation."""
+
+    def setUp(self) -> None:
+        try:
+            from starlette.testclient import TestClient
+            from webui import server
+            from webui.board import BoardStore
+        except ImportError:  # pragma: no cover - the web extra is optional
+            self.skipTest("the web extra (FastAPI) is not installed")
+        self._root = TemporaryDirectory()
+        self.addCleanup(self._root.cleanup)
+        self.sessions = SessionStore(Path(self._root.name) / "sessions")
+        self.sessions.load()
+        board = BoardStore(Path(self._root.name) / "board")
+        board.load()
+        with patch.object(server, "credentials_from_env", return_value=None):
+            app = server.create_app(self.sessions, board,
+                                    enable_executor=False)
+        self.client = TestClient(app)
+
+    def _session(self, title: str) -> Session:
+        session = self.sessions.create(title)
+        session.append_user_message(title)
+        self.sessions.save(session)
+        return session
+
+    def test_pinning_a_session_is_reported_and_sorted_first(self) -> None:
+        older = self._session("Older")
+        newer = self._session("Newer")
+        newer.updated_at = older.updated_at + 10
+
+        response = self.client.patch(f"/api/sessions/{older.id}",
+                                     json={"pinned": True})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.json()["pinned"])
+        listed = self.client.get("/api/sessions").json()
+        self.assertEqual([item["id"] for item in listed],
+                         [older.id, newer.id])
+        self.assertTrue(listed[0]["pinned"])
+
+    def test_unpinning_keeps_the_activity_order(self) -> None:
+        older = self._session("Older")
+        newer = self._session("Newer")
+        newer.updated_at = older.updated_at + 10
+        self.client.patch(f"/api/sessions/{older.id}", json={"pinned": True})
+
+        self.client.patch(f"/api/sessions/{older.id}", json={"pinned": False})
+
+        listed = self.client.get("/api/sessions").json()
+        self.assertEqual([item["id"] for item in listed],
+                         [newer.id, older.id])
 
 
 class ChannelSinkTests(unittest.TestCase):

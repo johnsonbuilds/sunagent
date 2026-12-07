@@ -7,7 +7,7 @@ import { useI18n, type TFunction } from "@/lib/i18n";
 import { useSessions } from "@/lib/stores/sessions";
 
 import { useShell } from "./shell/AppShell";
-import { PlusIcon, SearchIcon } from "./Icons";
+import { PinIcon, PlusIcon, SearchIcon } from "./Icons";
 import SessionDetailsDialog from "./sessions/SessionDetailsDialog";
 import SessionMenu from "./sessions/SessionMenu";
 
@@ -35,6 +35,7 @@ export default function SessionsPanel() {
     newSession,
     deleteSession,
     renameSession,
+    pinSession,
   } = useSessions();
   const [details, setDetails] = useState<SessionSummary | null>(null);
 
@@ -60,6 +61,10 @@ export default function SessionsPanel() {
 
   const rename = (session: SessionSummary) => {
     void renameSession(session);
+  };
+
+  const togglePin = (session: SessionSummary) => {
+    void pinSession(session, !session.pinned);
   };
 
   return (
@@ -105,6 +110,11 @@ export default function SessionsPanel() {
                 rename(session);
               }}
             >
+              {session.pinned ? (
+                <span className="session-pin" title={t("pinnedConversation")}>
+                  <PinIcon />
+                </span>
+              ) : null}
               {session.title || t("untitled")}
             </span>
             <span className="session-time">
@@ -113,6 +123,18 @@ export default function SessionsPanel() {
             <SessionMenu
               label={t("sessionActions")}
               items={[
+                {
+                  key: "pin",
+                  label: session.pinned
+                    ? t("unpinConversation")
+                    : t("pinConversation"),
+                  onSelect: () => togglePin(session),
+                },
+                {
+                  key: "rename",
+                  label: t("changeTitle"),
+                  onSelect: () => rename(session),
+                },
                 {
                   key: "details",
                   label: t("viewDetails"),

@@ -122,6 +122,7 @@ export interface SessionsValue {
   changeModel: (model: string) => Promise<void>;
   changeHarness: (harness: string) => Promise<void>;
   renameSession: (session: SessionSummary) => Promise<void>;
+  pinSession: (session: SessionSummary, pinned: boolean) => Promise<void>;
   deleteSession: (session: SessionSummary) => Promise<void>;
   /** Copy the conversation up to one answer into a new, independent one. */
   branchFrom: (segmentId: string) => Promise<void>;
@@ -359,6 +360,21 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
     [activeId, refreshSessions, showToast, t],
   );
 
+  const pinSession = useCallback(
+    async (session: SessionSummary, pinned: boolean) => {
+      try {
+        await api(`/api/sessions/${session.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ pinned }),
+        });
+        await refreshSessions();
+      } catch (error) {
+        showToast(errorMessage(error), "error");
+      }
+    },
+    [refreshSessions, showToast],
+  );
+
   const deleteSession = useCallback(
     async (session: SessionSummary) => {
       if (
@@ -562,6 +578,7 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
       changeModel,
       changeHarness,
       renameSession,
+      pinSession,
       deleteSession,
       branchFrom,
       send,
@@ -586,6 +603,7 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
       changeModel,
       changeHarness,
       renameSession,
+      pinSession,
       deleteSession,
       branchFrom,
       send,

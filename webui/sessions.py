@@ -112,6 +112,8 @@ class Session:
     # Which surface started the turns of this session.  Inherited by every
     # turn (see ``webui.turn_context``).
     origin: str = "webui"
+    # Pinned conversations sort above the rest in the sidebar.
+    pinned: bool = False
 
     @property
     def is_empty(self) -> bool:
@@ -146,7 +148,7 @@ class Session:
                 "created_at": self.created_at, "updated_at": self.updated_at,
                 "busy": self.busy, "model": self.model,
                 "harness": self.harness, "harness_locked": self.harness_locked,
-                "origin": self.origin}
+                "origin": self.origin, "pinned": self.pinned}
 
     def to_record(self) -> dict[str, Any]:
         return {"id": self.id, "title": self.title,
@@ -155,7 +157,7 @@ class Session:
                 "summary": self.conversation.summary,
                 "summary_boundary": self.conversation.summary_boundary,
                 "model": self.model, "harness": self.harness,
-                "origin": self.origin}
+                "origin": self.origin, "pinned": self.pinned}
 
 
 def _run_id_of(segment_id: str) -> str:
@@ -293,12 +295,13 @@ class SessionStore:
             self._sessions.update(loaded)
 
     def list(self) -> list[Session]:
-        """The sessions worth showing, newest first."""
+        """The sessions worth showing: pinned first, then newest first."""
         with self._lock:
             sessions = [session for session in self._sessions.values()
                         if not session.is_empty]
-        return sorted(sessions, key=lambda session: session.updated_at,
-                      reverse=True)
+        return sorted(sessions,
+                      key=lambda session: (not session.pinned,
+                                           -session.updated_at))
 
     def shutdown(self) -> None:
         """Close every event stream and stop every running turn."""
@@ -421,6 +424,7 @@ def _session_from_record(record: dict[str, Any]) -> Session | None:
     origin = record.get("origin")
     if isinstance(origin, str) and origin.strip():
         session.origin = origin.strip()
+    session.pinned = record.get("pinned") is True
     segments = record.get("segments")
     if isinstance(segments, list):
         session.segments = [segment for segment in segments

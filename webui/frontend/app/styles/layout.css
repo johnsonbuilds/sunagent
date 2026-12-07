@@ -209,6 +209,14 @@
   white-space: nowrap;
 }
 
+.session-pin {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 4px;
+  vertical-align: middle;
+  color: var(--accent);
+}
+
 .session-time {
   font-size: var(--meta-size);
   color: var(--muted);

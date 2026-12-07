@@ -102,6 +102,16 @@ text, because the transcript and the `messages` list have no shared id; a
 session whose two sides drifted apart (an interrupted run) is refused with
 `400` rather than cut at a guess.
 
+### Pinning and renaming
+
+The sidebar's per-conversation menu pins a conversation (`PATCH` with
+`pinned: true`) and renames it (`PATCH` with `title`). A pinned
+conversation keeps a pin marker in the list and sorts above every
+unpinned one; within each group the order stays newest-first. Pinning is
+not activity, so it does not touch `updated_at` and unpinning returns the
+conversation to its place in the activity order. Both flags live in the
+session document, so they survive a restart.
+
 ### Model and harness per session
 
 Each session stores a catalog id (`model`) and a harness id (`harness`),
@@ -161,7 +171,7 @@ under `harnesses/archived/` never appear in the picker.
 | `GET` | `/api/sessions` | list sessions, newest first |
 | `POST` | `/api/sessions` | create a session (optional `model` / `harness`) |
 | `GET` | `/api/sessions/{id}` | one session with its transcript and selection |
-| `PATCH` | `/api/sessions/{id}` | rename, switch `model`, or pick a `harness` |
+| `PATCH` | `/api/sessions/{id}` | rename, pin, switch `model`, or pick a `harness` |
 | `DELETE` | `/api/sessions/{id}` | delete a session |
 | `POST` | `/api/sessions/{id}/messages` | send a message, start a turn |
 | `POST` | `/api/sessions/{id}/branch` | copy the conversation up to one answer into a new session |
