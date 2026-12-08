@@ -13,8 +13,6 @@
 #   ./run.sh status                   # 查看运行状态
 #   ./run.sh logs                     # 查看实时日志
 #   ./run.sh build                    # 重新构建 Next.js 前端
-#   ./run.sh harness record <name> <model> [notes]  # 记录一次运行（等价于 uv run python -m agent_runtime.harness record jobs/<name> --model <model> --notes <notes>）
-#   ./run.sh harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]  # 运行 Harbor 任务
 #
 # 启动时指定 harness（任选其一，优先级 CLI > 环境变量 > 默认 general-v1）:
 #   ./run.sh start --harness coding-v3
@@ -286,108 +284,6 @@ cmd_logs() {
   tail -n 100 -f "$LOG_FILE"
 }
 
-# ./run.sh harness record <name> <model> [notes]
-# 等价于: uv run python -m agent_runtime.harness record jobs/<name> --model <model> [--notes <notes>]
-cmd_harness_record() {
-  local name="${1:-}"
-  local model="${2:-}"
-  local notes="${3:-}"
-
-  if [[ -z "$name" || -z "$model" ]]; then
-    echo "错误: 需要指定 name 和 model" >&2
-    echo "用法: $0 harness record <name> <model> [notes]" >&2
-    return 1
-  fi
-
-  if ! has_uv; then
-    echo "错误: 未找到 uv，请先安装 uv (https://github.com/astral-sh/uv)" >&2
-    return 1
-  fi
-
-  local args=("jobs/${name}" "--model" "$model")
-  if [[ -n "$notes" ]]; then
-    args+=("--notes" "$notes")
-  fi
-
-  echo "记录运行: name=$name model=$model${notes:+ notes=$notes}"
-  uv run python -m agent_runtime.harness record "${args[@]}"
-}
-
-# ./run.sh harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]
-# 示例: ./run.sh harbor run --job-name terminal-bench-2-1-terminal-v1 -n 4
-# 默认等价于: uv run python scripts/run_with_image_gc.py --dataset terminal-bench/terminal-bench-2-1 --harness terminal-v1 -n 4 --timeout-multiplier 3
-cmd_harbor_run() {
-  if ! has_uv; then
-    echo "错误: 未找到 uv，请先安装 uv (https://github.com/astral-sh/uv)" >&2
-    return 1
-  fi
-
-  local dataset="terminal-bench/terminal-bench-2-1"
-  local harness="terminal-v1"
-  local job_name=""
-  local n=4
-
-  while [[ $# -gt 0 ]]; do
-    case "$1" in
-      --harness)
-        if [[ $# -lt 2 || -z "${2:-}" || "$2" == -* ]]; then
-          echo "错误: --harness 需要一个值" >&2
-          echo "用法: $0 harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]" >&2
-          return 1
-        fi
-        harness="$2"
-        shift 2
-        ;;
-      --job-name)
-        if [[ $# -lt 2 || -z "${2:-}" || "$2" == -* ]]; then
-          echo "错误: --job-name 需要一个值" >&2
-          echo "用法: $0 harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]" >&2
-          return 1
-        fi
-        job_name="$2"
-        shift 2
-        ;;
-      --dataset)
-        if [[ $# -lt 2 || -z "${2:-}" || "$2" == -* ]]; then
-          echo "错误: --dataset 需要一个值" >&2
-          echo "用法: $0 harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]" >&2
-          return 1
-        fi
-        dataset="$2"
-        shift 2
-        ;;
-      -n)
-        if [[ $# -lt 2 || -z "${2:-}" || "$2" == -* ]]; then
-          echo "错误: -n 需要一个值" >&2
-          echo "用法: $0 harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]" >&2
-          return 1
-        fi
-        n="$2"
-        shift 2
-        ;;
-      *)
-        echo "错误: 未知参数 '$1'" >&2
-        echo "用法: $0 harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]" >&2
-        return 1
-        ;;
-    esac
-  done
-
-  if [[ -z "$job_name" ]]; then
-    echo "错误: 必须指定 --job-name" >&2
-    echo "用法: $0 harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]" >&2
-    return 1
-  fi
-
-  echo "运行 Harbor 任务: dataset=$dataset harness=$harness job_name=$job_name n=$n"
-  uv run python scripts/run_with_image_gc.py \
-    --dataset "$dataset" \
-    --harness "$harness" \
-    --job-name "$job_name" \
-    -n "$n" \
-    --timeout-multiplier 3
-}
-
 # ---- 入口 ----
 CMD="${1:-}"
 case "$CMD" in
@@ -397,28 +293,8 @@ case "$CMD" in
   status)    cmd_status ;;
   logs)      cmd_logs ;;
   build)     cmd_build_frontend ;;
-  harness)
-    shift
-    subcmd="${1:-}"
-    case "$subcmd" in
-      record) cmd_harness_record "${@:2}" ;;
-      *)      echo "错误: 未知的 harness 子命令 '$subcmd'" >&2
-              echo "用法: $0 harness record <name> <model> [notes]" >&2
-              exit 1 ;;
-    esac
-    ;;
-  harbor)
-    shift
-    subcmd="${1:-}"
-    case "$subcmd" in
-      run)   cmd_harbor_run "${@:2}" ;;
-      *)     echo "错误: 未知的 harbor 子命令 '$subcmd'" >&2
-             echo "用法: $0 harbor run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]" >&2
-             exit 1 ;;
-    esac
-    ;;
   *)
-    echo "用法: $0 {start|stop|restart|status|logs|build|harness|harbor}"
+    echo "用法: $0 {start|stop|restart|status|logs|build}"
     echo ""
     echo "  start [--harness <harness>]    启动 webui（后台运行，启动前构建 Next.js 前端）"
     echo "    例: $0 start --harness coding-v3"
@@ -428,12 +304,6 @@ case "$CMD" in
     echo "  status       查看运行状态（含 harness）"
     echo "  logs         查看实时日志"
     echo "  build        重新构建 Next.js 前端（webui/frontend）"
-    echo "  harness      运行记录相关命令"
-    echo "    record <name> <model> [notes]"
-    echo "               等价于 uv run python -m agent_runtime.harness record jobs/<name> --model <model> [--notes <notes>]"
-    echo "  harbor       Harbor 任务相关命令"
-    echo "    run --job-name <job-name> [--harness <harness>] [--dataset <dataset>] [-n <n>]"
-    echo "               运行 Harbor 任务（--job-name 必填，--harness 与 --dataset 可选，-n 默认 4）"
     echo ""
     echo "环境变量:"
     echo "  AGENT_RUNTIME_WEBUI_HOST  监听地址 (默认 127.0.0.1)"

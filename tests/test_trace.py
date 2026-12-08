@@ -51,7 +51,7 @@ class AsyncTraceWriterTests(unittest.IsolatedAsyncioTestCase):
             trace.emit("agent.start")
             trace.emit("agent.end")
             await trace.flush()
-            # Callers such as AgentTurn and the Harbor adapter both flush.
+            # Callers such as AgentTurn and the run owner both flush.
             await trace.flush()
 
             records = read_records(path)
@@ -243,8 +243,8 @@ class RunRecordPolicyTests(unittest.IsolatedAsyncioTestCase):
             self.assertIs(config["runtime"]["allow_external_reads"], False)
 
     async def test_explicit_reasoning_echo_wins_over_the_runtime_guess(self) -> None:
-        # integrations/harbor.py constructs the adapter with a model that can
-        # differ from runtime.model, so the recorded bit must come from the
+        # An adapter may construct the trace with a model that can differ
+        # from runtime.model, so the recorded bit must come from the
         # adapter's resolution, not be re-derived from the runtime.
         from agent_runtime.runtime_config import RuntimeConfig
 

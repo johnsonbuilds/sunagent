@@ -29,7 +29,7 @@ $SUNAGENT_ROOT/state/             # SUNAGENT_ROOT，默认 ~/.sunagent（模型�
 | 文件 | 写入者 | 说明 |
 |---|---|---|
 | `traces/run-*.jsonl` | `RunTrace`（`src/agent_runtime/trace.py`） | 每 run 一个文件，事件 append-only |
-| `metrics/runs.jsonl` | **调用方**：`webui/server.py`、`run_agent.py`、`integrations/harbor.py` | 调 `metrics.finalize_run()`，它在 `finally` 里写 `run.metrics` trace 事件 + `append_run_metrics()`，两者不可能不一致 |
+| `metrics/runs.jsonl` | **调用方**：`webui/server.py`、`run_agent.py` | 调 `metrics.finalize_run()`，它在 `finally` 里写 `run.metrics` trace 事件 + `append_run_metrics()`，两者不可能不一致 |
 | `sessions/*.json` | `SessionStore.save()` | 会话元数据与完整对话 |
 | `board.json` | `BoardStore` | 只存当前状态 |
 | `board_events.jsonl` | `BoardStore` | 只记 board 生命周期，键为 `task_id` |
@@ -43,7 +43,7 @@ $SUNAGENT_ROOT/state/             # SUNAGENT_ROOT，默认 ~/.sunagent（模型�
 
 | 项 | 契约 |
 |---|---|
-| `retain_events` | `all`（测试）/ `control`（WebUI、Harbor，只留控制事件）/ `none`；payload 事件不入内存但一定落盘 |
+| `retain_events` | `all`（测试）/ `control`（WebUI，只留控制事件）/ `none`；payload 事件不入内存但一定落盘 |
 | `llm.start` | 每次真实 attempt 一条：`messages` / `request_chars` / `request_hash` / `prefix_hash` / `attempt` |
 | `llm.end` | 同一 attempt 的组装响应：`content` / `reasoning_content` / `tool_calls` / `usage` / `ttft_ms` / `duration_ms` / `finish_reason` / `status` |
 | `llm.chunk` | 默认关闭（`RunTrace(trace_chunks=True)` 或 CLI `--trace-chunks on`），也是唯一可被丢弃并计入 `dropped_events` 的事件 |
@@ -82,9 +82,9 @@ uv run python scripts/rebuild_metrics.py --write --keep-existing
 | 键 | 含义 |
 |---|---|
 | `run_id` | 一次 run 的唯一 id；board `runs[].run_id` 必须与 trace 文件同名 |
-| `origin` | `cli` / `webui` / `harbor` / `diagnosis` / `improvement`（后两个是历史值，不再产生） |
-| `session_id` | 会话 id；CLI/Harbor 为 `null` |
-| `task_id` | board 任务 id；普通聊天、CLI、Harbor 为 `null` |
+| `origin` | `cli` / `webui` / `diagnosis` / `improvement`（后两个是历史值，不再产生） |
+| `session_id` | 会话 id；CLI 为 `null` |
+| `task_id` | board 任务 id；普通聊天、CLI 为 `null` |
 | `run_index` | 该任务第几次执行，1-based；非 board run 为 `null` |
 | `harness_id` / `genes_hash` | harness 身份与基因组指纹 |
 | `model` | catalog id |
@@ -109,7 +109,7 @@ uv run python scripts/rebuild_metrics.py --write --keep-existing
 ## 5. `run.metrics`
 
 计数由 `RunStats` 在**事件发出时**累加（`trace_stats.RunStats.observe`），不是 run 结束后回扫
-`trace.events`；因此 `retain_events=control`（WebUI/Harbor）丢弃 payload 事件不影响任何数字。
+`trace.events`；因此 `retain_events=control`（WebUI）丢弃 payload 事件不影响任何数字。
 `finalize_run()` 是唯一汇总入口：`agent.end` 给出 token 台账，`tool.end` 给出工具计数与产物证据，
 `llm.end` 给出延迟/首字/缓存 token，`context.llm_summary.*` 给出摘要尝试与无效次数。
 每次 run 一条事件（`event_type == "run.metrics"`），并原样 append 到 `metrics/runs.jsonl`。
@@ -119,7 +119,7 @@ uv run python scripts/rebuild_metrics.py --write --keep-existing
 |---|---|---|
 | join keys | 见 §3 | 聚合与下钻 |
 | `status` | `completed` / `error` / `cancelled` | run 结局 |
-| `has_answer` | bool | 本轮是否产出非空 final answer；正文不重复存（WebUI 在 `session.segments`，CLI/Harbor 在 `agent.end`） |
+| `has_answer` | bool | 本轮是否产出非空 final answer；正文不重复存（WebUI 在 `session.segments`，CLI 在 `agent.end`） |
 | `started_at` / `finished_at` / `duration_ms` | float | 端到端时长 |
 | `iterations` | int | LLM 迭代次数 |
 | `tool_calls` / `tool_errors` | int | 工具调用总数与失败数（按 `tool.end.status` 判定） |

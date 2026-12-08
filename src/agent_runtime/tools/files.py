@@ -26,8 +26,8 @@ DEFAULT_READ_LIMIT = 2000
 async def write_file(path: str, content: str, *,
                      workspace: Workspace | None = None) -> dict[str, Any]:
     """Create or overwrite a file with the given full content."""
-    # Backends create parent directories automatically (local mkdir -p /
-    # Harbor mkdir -p), so no tool-side precheck: one write, no extra RTT,
+    # Backends create parent directories automatically (local mkdir -p),
+    # so no tool-side precheck: one write, no extra RTT,
     # no TOCTOU between list_dir and write.
     ws = workspace or LocalWorkspace()
     return await ws.write_file(path, content)

@@ -590,7 +590,6 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
 | `webui/__main__.py` `--harness` 启动校验 | 直接 `resolve_harness(args.harness)` | 传 `extra_dirs`，否则 `uv run webui --harness social-v1` 直接退出报错 |
 | `agent/turn_opening.py` `open_turn` | — | `resolve_skills(..., extra_dirs=config.skills_dirs)` |
 | `run_agent.py` | — | 同上 |
-| `integrations/harbor.py` | — | 不管，后续弃用 |
 
 ### 8.6 文件工具的读写边界：读放开 + 写锁定
 
@@ -608,7 +607,7 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
 
 不动的边界：`read_output` 仍锁 `.outputs/`；`webui/workspace.py`（HTTP 文件浏览 / 编辑 API）
 仍锁 workspace；`memory.py` 不动（memory 既要读也要写，保持现有“必须在 workspace 内”语义，
-读放开不会让它自动受益）；`execution/harbor.py` 不动（后续弃用，且本身在容器内）。
+读放开不会让它自动受益）。
 
 风险：`grep_search` / `find_files` 若被传入过大外部目录（`/`、`~`）可能扫描偏慢，
 目前靠 `SKIP_DIRS` + `max_results` 兜底，先观察；对外部署的只读场景应显式设

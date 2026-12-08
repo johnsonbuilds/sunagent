@@ -56,8 +56,8 @@ def check_writable(workspace: Workspace, path: str) -> None:
 
 
 # Shared search/index constants: owned here so both the tools layer and the
-# execution layer import from one place (harbor.py used to import from
-# tools.search, an execution -> tools dependency).
+# execution layer import from one place (an execution -> tools dependency
+# would otherwise be needed).
 OUTPUTS_DIR = ".outputs"
 SCRIPTS_DIR = ".scripts"
 SKIP_DIRS = frozenset({

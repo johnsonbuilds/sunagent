@@ -23,8 +23,8 @@ not part of the contract.  ``state/`` stays outside the sandbox because the
 write lock is the sandbox: the model can read its own ledger but not rewrite
 it, which is what makes traces and audit logs evidence.
 
-Not owned here: the versioned research artefacts (``harnesses/``,
-``evaluation/records/``) — they are meant to be committed and compared.
+Not owned here: the versioned research artefacts (``harnesses/``) — they
+are meant to be committed and compared.
 """
 
 from __future__ import annotations

@@ -56,7 +56,7 @@ install cannot raise.
 |---|---|---|
 | Browser conversations | `state/sessions/sess-*.json` | `webui/sessions.py` (`SessionStore.save`) |
 | Run traces | `state/traces/run-*.jsonl` | `src/agent_runtime/trace.py` (`RunTrace._write_events`), via `webui/server.py` and `agent_runtime/cli.py` |
-| Run metrics index | `state/metrics/runs.jsonl` | the run owner (`webui/server.py`, `agent_runtime/cli.py`, `integrations/harbor.py`) via `src/agent_runtime/metrics.py` (`afinalize_run` → `finalize_run` → `append_run_metrics`) |
+| Run metrics index | `state/metrics/runs.jsonl` | the run owner (`webui/server.py`, `agent_runtime/cli.py`) via `src/agent_runtime/metrics.py` (`afinalize_run` → `finalize_run` → `append_run_metrics`) |
 | Plugin data | `state/plugins/<name>/**` | the plugin itself, through `storage.plugin_dir(name)` |
 | Board | `state/board.json` | `webui/board.py` (`BoardStore.save`) |
 | Board lifecycle events | `state/board_events.jsonl` | `webui/board.py` (`_append_event`), from every board mutation |
@@ -98,23 +98,7 @@ tried and what it scored.
 
 | Artifact | Path | Written by |
 |---|---|---|
-| Harness manifests | `harnesses/<id>.yaml` | `src/agent_runtime/harness/` (`derive`), `src/agent_runtime/lineage.py` |
-| Evaluation records | `evaluation/records/<id>.json` | `src/agent_runtime/evaluation.py` (`write_record`) |
-| Analyses | `evaluation/analysis/*.md` | by hand |
-| SWE-bench selections | `evaluation/swe_bench/{dev-50,smoke-10,eval-100}.json` | `evaluation/swe_bench/select_swe_tasks.py` |
-| Generated Harbor task trees | `evaluation/swe_bench/dataset-*/<instance>/**` | `evaluation/swe_bench/build_swe_dataset.py` |
-
-Evaluation records are immutable: `write_record` refuses to overwrite an
-existing one.
-
-## Outside the project
-
-| Artifact | Path | Written by |
-|---|---|---|
-| Benchmark jobs and trials | `jobs/<job>/<trial>/**` | Harbor (external tool) |
-| Per-trial agent trace | `jobs/<job>/<trial>/agent/agent-runtime.jsonl` | `src/agent_runtime/integrations/harbor.py` |
-| Harbor task package cache | `~/.cache/harbor/tasks/packages/**` | Harbor (external tool) |
-| Verifier output | `/logs/verifier/` inside the container | `evaluation/swe_bench/build_swe_dataset.py` |
+| Harness manifests | `harnesses/<id>.yaml` | by hand |
 
 ## Environment variables that steer storage
 

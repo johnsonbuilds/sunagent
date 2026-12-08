@@ -2,21 +2,21 @@
 
 > A small, readable Agent Runtime built from first principles.
 
-SunAgent is a modular, provider-agnostic runtime for tool-calling agents. The engine (loop, tracing, events, executors) stays stable; everything that shapes an agent's behavior — prompt, tools, limits, context, recovery, skills — is versioned data in a YAML **harness manifest**. Change one gene, rerun a benchmark, and attribute the score change to that mutation.
+SunAgent is a modular, provider-agnostic runtime for tool-calling agents. The engine (loop, tracing, events, executors) stays stable; everything that shapes an agent's behavior — prompt, tools, limits, context, recovery, skills — is versioned data in a YAML **harness manifest**.
 
 - Any OpenAI-compatible Chat Completions endpoint, with streaming and reasoning replay
-- Harness genome with lineage, content hashes, and immutable evaluation records
+- Harness genome with lineage and content hashes
 - Schema-validated tool calls; malformed model output never enters history
 - Context strategies (`full_history`, `compact_observations`, `llm_summary`) with output spilling
 - Per-category LLM retries, tool-error feedback, and a context-window hard gate
 - Two event streams: internal `RunTrace` JSONL and user-facing `EventEmitter`
 - Run-level metrics index plus a session-level observation page (tools, timing, tokens, cache, compaction)
-- CLI and browser UI over the same runtime; Harbor adapters for benchmarks
+- CLI and browser UI over the same runtime
 
 ## Architecture
 
 ```text
-CLI · Web UI · Harbor adapter
+CLI · Web UI
         │  AgentEvent / frames
 Channels (CLIRenderer · WebUIChannel)
         │  run_turn(...)
@@ -27,7 +27,7 @@ HarnessSpec · LLM provider · Tool registry · Execution
 RunTrace JSONL · state/metrics/runs.jsonl · workspace/
 ```
 
-`RunTrace` is the compact internal stream for debugging and benchmark analysis. `EventEmitter` is the channel-facing stream that carries live text, tool cards, and thinking blocks. Channels know nothing about the loop; the loop knows nothing about HTTP or terminals.
+`RunTrace` is the compact internal stream for debugging and analysis. `EventEmitter` is the channel-facing stream that carries live text, tool cards, and thinking blocks. Channels know nothing about the loop; the loop knows nothing about HTTP or terminals.
 
 ## Quick Start
 
@@ -98,13 +98,11 @@ Basic auth is not encryption — keep it on localhost, use an SSH tunnel, or ter
 | `src/agent_runtime/agent/` | Turn orchestration, tool loop, context, observations |
 | `src/agent_runtime/tools/` | Shell, file, search, patch, code, and symbol tools |
 | `src/agent_runtime/harness/` | Genome schema, YAML loader, lineage CLI |
-| `src/agent_runtime/execution/` | Local/Harbor executors, workspaces, command guard |
+| `src/agent_runtime/execution/` | Local executors, workspaces, command guard |
 | `src/agent_runtime/` | Events, tracing, run metrics/config, memory, skills, storage, channels |
 | `webui/` | FastAPI server, session store, static-export hosting |
 | `webui/frontend/` | Next.js front end (title bar, sidebar, transcript, composer) |
 | `harnesses/` | Versioned agent manifests |
-| `evaluation/` | Benchmark tasks, immutable records, analyses |
-| `scripts/` | Harbor runner with Docker image GC |
 | `docs/` | Subsystem design and usage guides |
 
 ## Harnesses
@@ -210,37 +208,6 @@ time, error kinds) and the compaction/summary event table (attempts, duration,
 characters in → out, invalid reasons). A rate with an empty denominator
 renders `—`, never `0%`.
 
-### Benchmarks
-
-```bash
-uv sync --group eval
-
-uv run harbor run \
-  -d terminal-bench/terminal-bench-2 \
-  --agent agent_runtime.integrations.harbor:HarborAgent \
-  -l 1 --debug
-```
-
-For longer runs, use the image-GC wrapper:
-
-```bash
-uv run python scripts/run_with_image_gc.py \
-  --dataset terminal-bench/terminal-bench-2-1 \
-  --harness terminal-v1 --job-name tb2-1-terminal-v1 -n 4 --timeout-multiplier 3
-```
-
-Then archive and compare:
-
-```bash
-uv run python -m agent_runtime.harness record jobs/<job-name> \
-  --model your-model --notes "what changed"
-uv run python -m agent_runtime.harness report
-```
-
-Details: [`docs/observation.md`](docs/observation.md),
-[`evaluation/terminal_bench/readme.md`](evaluation/terminal_bench/readme.md), and
-[`evaluation/swe_bench/readme.md`](evaluation/swe_bench/readme.md).
-
 ## Observability and Tests
 
 Two recording layers per run:
@@ -277,7 +244,7 @@ uv run pytest tests/webui -q       # observation store, API, and index budgets
 
 ## Docs
 
-[`harness-manifest-and-lineage.md`](docs/harness-manifest-and-lineage.md) · [`user-facing-events-and-cli-renderer.md`](docs/user-facing-events-and-cli-renderer.md) · [`webui.md`](docs/webui.md) · [`observation.md`](docs/observation.md) · [`storage.md`](docs/storage.md) · [`agent-runtime-architecture-review.md`](docs/agent-runtime-architecture-review.md)
+[`user-facing-events-and-cli-renderer.md`](docs/user-facing-events-and-cli-renderer.md) · [`webui.md`](docs/webui.md) · [`observation.md`](docs/observation.md) · [`storage.md`](docs/storage.md) · [`agent-runtime-architecture-review.md`](docs/agent-runtime-architecture-review.md)
 
 ## Contributing
 

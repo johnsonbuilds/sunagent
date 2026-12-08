@@ -1,8 +1,8 @@
 """Load and validate harness manifests.
 
 The loader owns manifest parsing, validation, and resolution.  It has no
-dependency on the CLI or on lineage/evaluation, so importing it never pulls the
-research tooling into a runtime process.
+dependency on the CLI, so importing it never pulls the research tooling into a
+runtime process.
 """
 
 from __future__ import annotations

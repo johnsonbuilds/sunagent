@@ -56,7 +56,7 @@ class ResolveTurnTests(unittest.TestCase):
                              harness_id="general-v1",
                              base_runtime=self.base)
         second = resolve_turn(catalog=self.catalog, model_id="other",
-                              harness_id="terminal-v1",
+                              harness_id="coding-v1",
                               base_runtime=self.base)
 
         self.assertEqual(first.runtime.model, "main-model")

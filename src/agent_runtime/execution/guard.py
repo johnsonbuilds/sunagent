@@ -4,7 +4,7 @@ Fool-proofing, not a security boundary: it catches destructive or sensitive
 commands a model issues by mistake (``rm -rf /`` while cleaning a workspace).
 A determined or obfuscated command can bypass textual matching, and a
 Turing-complete ``execute_code`` script can read files directly; the real
-sandbox is OS-level isolation (the Harbor container path).
+sandbox is OS-level isolation.
 
 Policies:
 
@@ -13,7 +13,7 @@ Policies:
                    escalation, and pipe-to-shell (default).
 * ``allowlist``  — additionally require every command to start with a
                    known-safe prefix.  High-lockdown environments only;
-                   breaks most real tasks, including terminal-bench.
+                   breaks most real tasks.
 
 Matching normalizes whitespace and quotes and resolves ``..`` segments, so
 ``/etc/../etc/shadow`` is caught like ``/etc/shadow``.  A blocked command

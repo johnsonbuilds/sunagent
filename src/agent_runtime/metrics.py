@@ -77,7 +77,7 @@ def finalize_run(trace: TraceLike, *, status: str, answer: str = "",
                  model: str = "", path: Path | None = None) -> RunMetrics:
     """Close one run: build its metrics, emit ``run.metrics``, append it.
 
-    The single entry point every run owner (webui, CLI, Harbor) calls on its way
+    The single entry point every run owner (webui, CLI) calls on its way
     out, so the trace event and the ``runs.jsonl`` line cannot disagree and an
     error/cancel path cannot silently skip the record.
     """
@@ -178,7 +178,7 @@ def append_run_metrics(record: RunMetrics | Mapping[str, Any],
     """Append one metrics line to ``metrics/runs.jsonl``.
 
     One newline-terminated line is appended with ``O_APPEND`` so concurrent
-    writers (Harbor runs several trials at once) cannot interleave inside a
+    writers (concurrent runs) cannot interleave inside a
     line.  ``allow_nan=False`` keeps the file valid JSON; the dataclasses already
     clamp non-finite floats.
 

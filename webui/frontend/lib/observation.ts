@@ -50,7 +50,7 @@ export function shortRunId(runId: string): string {
 
 export const OBS_RANGES = ["24h", "7d", "30d", "90d", "all"] as const;
 
-export const OBS_ORIGINS = ["webui", "cli", "harbor"] as const;
+export const OBS_ORIGINS = ["webui", "cli"] as const;
 
 /** Where a session's wall time went, in the order the bar draws it. */
 const TIME_SEGMENTS = [

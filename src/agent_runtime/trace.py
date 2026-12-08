@@ -55,7 +55,7 @@ def git_state() -> dict[str, Any]:
     Cached for a minute and bounded by a short timeout: the caller is about to
     start an LLM call, so a slow repository must not delay the run or fail it.
     The cache is keyed on the attempt, not on its contents, so a non-repository
-    (Harbor containers, tmp dirs) is not re-probed for every run.
+    (containers, tmp dirs) is not re-probed for every run.
     """
     global _git_cache
     with _git_lock:
@@ -96,7 +96,7 @@ def _runtime_snapshot(runtime: "RuntimeConfig | None", *,
     ``reasoning_echo`` is the bit the caller read off the adapter it actually
     runs (``resolve_echo_reasoning(llm)``); without it the snapshot can only
     fall back to the model-family default for ``runtime``'s own model, which
-    differs when an adapter overrides the model (``integrations/harbor.py``).
+    differs when an adapter overrides the model.
     """
     if runtime is None:
         return {}

@@ -10,7 +10,7 @@ Each knob has exactly one home; env must never silently override a harness
 gene.
 
 All ``os.getenv`` reads for endpoint/transport knobs converge here.  The
-composition root (``turn_factory`` / ``run_agent`` / web UI / Harbor) calls
+composition root (``turn_factory`` / ``run_agent`` / web UI) calls
 :meth:`RuntimeConfig.from_env` once; deep layers (``TurnHistory``,
 ``context``, ``llm_request``) receive the resolved value instead of reading
 the environment themselves.

@@ -1,4 +1,0 @@
-Skipping image OS validation for alexgshaw/adaptive-rejection-sampler:20251031: docker inspect returned 1
-Collecting main service artifacts
-Exception AgentTimeoutError is in exclude_exceptions, not retrying
-Not retrying trial because the exception is not in include_exceptions or the maximum number of retries has been reached

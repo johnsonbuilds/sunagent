@@ -219,7 +219,7 @@ def render_memory_block(workspace: Workspace, *,
     ``enabled=None`` resolves the environment here once, for callers with no
     composition root.  ``workspace`` is required: missing storage is a wiring
     error, not a second way to turn the feature off.  A workspace without a
-    ``root`` (Harbor's free-roaming mode) cannot host memory, since the renderer
+    ``root`` (a free-roaming workspace) cannot host memory, since the renderer
     scans the local filesystem; that and any filesystem failure degrade to an
     empty view instead of failing the turn.
     """

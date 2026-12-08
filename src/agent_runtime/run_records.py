@@ -25,7 +25,7 @@ from typing import Any, Mapping
 # Which surface started the run.  A slicing dimension, not a filter: diagnosis
 # and improvement runs stay in ``runs.jsonl`` but are excluded from harness and
 # board metrics.
-ORIGINS = ("cli", "webui", "harbor", "diagnosis", "improvement")
+ORIGINS = ("cli", "webui", "diagnosis", "improvement")
 DEFAULT_ORIGIN = "cli"
 
 RUN_STATUSES = ("completed", "error", "cancelled")
