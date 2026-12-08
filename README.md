@@ -149,7 +149,7 @@ Scripts are saved under `.scripts/`; long observations spill to `.outputs/`.
 
 ## Context, Memory, Skills
 
-Context strategies are `full_history`, `compact_observations` (deterministic folding over budget), `llm_summary` (structured LLM snapshot plus a verbatim recent tail), and `turn_fold` (fold completed tool rounds in place). Set `AGENT_RUNTIME_MEMORY=1` to inject a `memory/` listing; the agent maintains it with file tools. The directory lives inside the agent sandbox (`<SUNAGENT_ROOT>/workspace/memory`), which is the only root the write lock allows, so the prompt spells every path relative to the sandbox and the model can keep writing there. A harness declaring `skills: [name]` loads `skills/<name>/SKILL.md` (relative to the process working directory by default; `AGENT_RUNTIME_SKILLS_DIR` overrides the directory). Each skill needs front-matter `name` and `version`, and its core body is capped at 4000 characters: put longer material in `skills/<name>/references/` and point to it from `SKILL.md`. The injected block declares playbook boundaries, versions, directories and precedence. No skills ship with the repo today.
+Context strategies are `full_history`, `compact_observations` (deterministic folding over budget), `llm_summary` (structured LLM snapshot plus a verbatim recent tail), and `turn_fold` (fold completed tool rounds in place). A `memory/` listing is injected into the system prompt by default (set `AGENT_RUNTIME_MEMORY=0` to disable); the agent maintains it with file tools. The directory lives inside the agent sandbox (`<SUNAGENT_ROOT>/workspace/memory`), which is the only root the write lock allows, so the prompt spells every path relative to the sandbox and the model can keep writing there. A harness declaring `skills: [name]` loads `skills/<name>/SKILL.md` (relative to the process working directory by default; `AGENT_RUNTIME_SKILLS_DIR` overrides the directory). Each skill needs front-matter `name` and `version`, and its core body is capped at 4000 characters: put longer material in `skills/<name>/references/` and point to it from `SKILL.md`. The injected block declares playbook boundaries, versions, directories and precedence. No skills ship with the repo today.
 
 ## Where it writes
 
@@ -173,7 +173,7 @@ The model can read `state/` but never write it, so traces and audit logs stay ev
 | `SUNAGENT_ROOT` | `~/.sunagent` | the runtime root: `workspace/` (agent sandbox) + `state/` (sessions, traces, metrics, board) |
 | `AGENT_RUNTIME_STREAM` | `1` | set `0` to disable streaming |
 | `AGENT_RUNTIME_COMMAND_GUARD` | `blocklist` | `off`, `blocklist`, or `allowlist` |
-| `AGENT_RUNTIME_MEMORY` | off | set `1` for persistent memory (`workspace/memory/`) |
+| `AGENT_RUNTIME_MEMORY` | on | set `0` to disable persistent memory (`workspace/memory/`) |
 | `AGENT_RUNTIME_WEBUI_HOST` / `PORT` | `127.0.0.1` / `8000` | Web UI bind address |
 
 See [`.env.example`](.env.example) for all knobs. Keep real keys out of Git.

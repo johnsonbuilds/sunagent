@@ -1,10 +1,10 @@
 """Persistent cross-session memory: workspace files the agent owns.
 
-Enabled by ``RuntimeConfig.memory_enabled`` (``AGENT_RUNTIME_MEMORY``, default
-off).  When on, the agent loop renders a memory block into the system prompt at
-session start (injection point A, same channel as the skills block): a short
-convention paragraph plus a flat listing of the memory directory.  File
-contents are never read.
+Enabled by ``RuntimeConfig.memory_enabled`` (``AGENT_RUNTIME_MEMORY``, on by
+default; ``0`` disables).  When on, the agent loop renders a memory block into
+the system prompt at session start (injection point A, same channel as the
+skills block): a short convention paragraph plus a flat listing of the memory
+directory.  File contents are never read.
 
 The directory lives inside the agent sandbox (``<workspace>/memory/``), because
 that is the one root the write lock allows: memory the model cannot write is
@@ -37,7 +37,7 @@ from agent_runtime.execution.base import Workspace
 
 logger = logging.getLogger(__name__)
 
-#: Environment switch; off unless explicitly enabled.
+#: Environment switch; on unless explicitly disabled.
 ENV_MEMORY = "AGENT_RUNTIME_MEMORY"
 
 #: Directory under the sandbox root where memory lives.

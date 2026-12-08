@@ -34,7 +34,7 @@ DEFAULT_ROOT = Path.home() / ".sunagent"
 class RunWiringFieldTests(unittest.TestCase):
     """The newly collapsed run-wiring knobs are parsed in exactly one place."""
 
-    def test_defaults_are_the_historical_behavior(self) -> None:
+    def test_defaults_are_the_documented_behavior(self) -> None:
         with mock.patch.dict(environ, {}, clear=True):
             config = RuntimeConfig.from_env()
 
@@ -45,7 +45,7 @@ class RunWiringFieldTests(unittest.TestCase):
         self.assertEqual(config.memory_dir,
                          str(DEFAULT_ROOT / "workspace" / "memory"))
         self.assertEqual(config.command_guard_mode, "blocklist")
-        self.assertFalse(config.memory_enabled)
+        self.assertTrue(config.memory_enabled)
         self.assertEqual(config.skills_dir, "skills")
         self.assertIsNone(config.harness)
         self.assertIsNone(config.harness_dirs)
@@ -116,10 +116,16 @@ class RunWiringFieldTests(unittest.TestCase):
         self.assertEqual(config.command_guard_mode, "blocklist")
 
     def test_falsy_memory_values_stay_off(self) -> None:
-        for raw in ("", "0", "off", "no", "false"):
+        for raw in ("0", "off", "no", "false"):
             with mock.patch.dict(environ, {"AGENT_RUNTIME_MEMORY": raw},
                                  clear=True):
                 self.assertFalse(RuntimeConfig.from_env().memory_enabled, raw)
+
+    def test_empty_memory_value_falls_back_to_the_default(self) -> None:
+        # An empty value is "unset", not "off": the flag is on by default.
+        with mock.patch.dict(environ, {"AGENT_RUNTIME_MEMORY": ""},
+                             clear=True):
+            self.assertTrue(RuntimeConfig.from_env().memory_enabled)
 
 
 class ExplicitInjectionTests(unittest.TestCase):

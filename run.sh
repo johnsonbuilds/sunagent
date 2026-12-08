@@ -187,10 +187,10 @@ cmd_start() {
     webui_args+=(--harness "$harness")
   fi
   if [[ -n "$harness" ]]; then
-    AGENT_RUNTIME_MEMORY=1 AGENT_RUNTIME_HARNESS="$harness" nohup uv run webui "${webui_args[@]}" \
+    AGENT_RUNTIME_HARNESS="$harness" nohup uv run webui "${webui_args[@]}" \
       >> "$LOG_FILE" 2>&1 &
   else
-    AGENT_RUNTIME_MEMORY=1 nohup uv run webui "${webui_args[@]}" \
+    nohup uv run webui "${webui_args[@]}" \
       >> "$LOG_FILE" 2>&1 &
   fi
   echo $! > "$PID_FILE"

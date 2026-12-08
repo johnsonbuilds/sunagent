@@ -65,14 +65,6 @@ def _env_flag(name: str, default: bool) -> bool:
     return raw.strip().lower() not in {"0", "false", "no", "off"}
 
 
-def _env_truthy(name: str, default: bool = False) -> bool:
-    """``off``-by-default flags: only ``1/true/on`` enable."""
-    raw = os.getenv(name)
-    if raw is None:
-        return default
-    return raw.strip().lower() in {"1", "true", "on"}
-
-
 @dataclass(frozen=True)
 class RuntimeConfig:
     """Run conditions, resolved once at the composition root.
@@ -101,7 +93,10 @@ class RuntimeConfig:
     sunagent_root: str = ""
     workspace_root: str | None = None
     command_guard_mode: str = "blocklist"
-    memory_enabled: bool = False
+    # On by default: the block is a bounded listing of the agent's own
+    # files, and a deployment that does not want it sets
+    # ``AGENT_RUNTIME_MEMORY=0``.
+    memory_enabled: bool = True
     memory_dir: str | None = None
     skills_dir: str = DEFAULT_SKILLS_DIR
     harness: str | None = None
@@ -203,7 +198,7 @@ class RuntimeConfig:
             guard_mode = "blocklist"
 
         memory_override = overrides.get("memory_enabled", None)
-        memory_enabled = (_env_truthy("AGENT_RUNTIME_MEMORY", False)
+        memory_enabled = (_env_flag("AGENT_RUNTIME_MEMORY", True)
                           if memory_override is None
                           else bool(memory_override))
 

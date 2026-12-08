@@ -12,7 +12,7 @@ everything the runtime owns, split by access rule:
 ```
 $SUNAGENT_ROOT/                     ← SUNAGENT_ROOT (default: ~/.sunagent)
 ├── workspace/                      ← the agent sandbox: the only writable root
-│   ├── memory/                     persistent cross-session memory (AGENT_RUNTIME_MEMORY=1)
+│   ├── memory/                     persistent cross-session memory (on by default; AGENT_RUNTIME_MEMORY=0 disables)
 │   │   └── <whatever the agent organizes>
 │   ├── .outputs/                   spilled tool observations
 │   └── .scripts/                   generated scripts
@@ -130,7 +130,7 @@ to `$SUNAGENT_ROOT/state/` and `<old home>/memory` to
 |---|---|---|
 | `SUNAGENT_ROOT` | `~/.sunagent` | the runtime root: `workspace/` + `state/` |
 | `AGENT_RUNTIME_WEBUI_SESSIONS_DIR` | `<root>/state/sessions` | overrides just the conversation directory |
-| `AGENT_RUNTIME_MEMORY` | off | set `1` to render the persistent-memory block (`<root>/workspace/memory`) |
+| `AGENT_RUNTIME_MEMORY` | on | set `0` to skip the persistent-memory block (`<root>/workspace/memory`) |
 | `AGENT_RUNTIME_ALLOW_EXTERNAL_READS` | on | set `0` to confine reads to the sandbox as well |
 | `AGENT_RUNTIME_SKILLS_DIR` | `skills/` | where `SKILL.md` bundles are *read* from |
 | `AGENT_RUNTIME_SUMMARY_MODEL` | the agent's model | the model that writes the compaction summary |

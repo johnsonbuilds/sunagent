@@ -2,7 +2,7 @@
 
 Covers the memory block contract end to end:
 
-* env switch off (the benchmark default) leaves zero trace — no block,
+* env switch off (`AGENT_RUNTIME_MEMORY=0`) leaves zero trace — no block,
   no directory, no trace event;
 * on, the block lands in the system prompt once (idempotent across
   turns in one conversation) with the flat tree and its caps;
@@ -86,10 +86,10 @@ def _convention(location: str = "memory/") -> str:
 
 
 class MemorySwitchTests(unittest.TestCase):
-    def test_off_by_default(self) -> None:
+    def test_on_by_default(self) -> None:
         with mock.patch.dict(environ, {}, clear=False):
             environ.pop(ENV_MEMORY, None)
-            self.assertFalse(RuntimeConfig.from_env().memory_enabled)
+            self.assertTrue(RuntimeConfig.from_env().memory_enabled)
 
     def test_truthy_values(self) -> None:
         for raw in ("1", "true", "on", "TRUE", "On"):
@@ -97,15 +97,15 @@ class MemorySwitchTests(unittest.TestCase):
                 self.assertTrue(RuntimeConfig.from_env().memory_enabled, raw)
 
     def test_falsy_values(self) -> None:
-        for raw in ("", "0", "off", "no", "false"):
+        for raw in ("0", "off", "no", "false"):
             with mock.patch.dict(environ, {ENV_MEMORY: raw}):
                 self.assertFalse(RuntimeConfig.from_env().memory_enabled, raw)
 
     def test_off_renders_empty_and_creates_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "root"
-            with mock.patch.dict(environ, {ROOT_ENV: str(root)}):
-                environ.pop(ENV_MEMORY, None)
+            with mock.patch.dict(environ, {ROOT_ENV: str(root),
+                                           ENV_MEMORY: "0"}):
                 view = render_memory_block(_workspace(tmp))
             self.assertEqual(view.block, "")
             self.assertFalse((_sandbox(tmp) / "memory").exists())
@@ -113,8 +113,7 @@ class MemorySwitchTests(unittest.TestCase):
             self.assertFalse(root.exists())
 
     def test_none_workspace_is_a_wiring_error(self) -> None:
-        with mock.patch.dict(environ, {}, clear=False):
-            environ.pop(ENV_MEMORY, None)
+        with mock.patch.dict(environ, {ENV_MEMORY: "0"}):
             with self.assertRaisesRegex(ValueError, "requires a workspace"):
                 render_memory_block(None)
         with mock.patch.dict(environ, {ENV_MEMORY: "1"}):
@@ -128,8 +127,7 @@ class MemorySwitchTests(unittest.TestCase):
         self.assertEqual(view.block, "")
 
     def test_workspace_without_root_is_ignored_when_memory_is_off(self) -> None:
-        with mock.patch.dict(environ, {}, clear=False):
-            environ.pop(ENV_MEMORY, None)
+        with mock.patch.dict(environ, {ENV_MEMORY: "0"}):
             view = render_memory_block(SimpleNamespace(root=None))
         self.assertEqual(view.block, "")
 
@@ -400,13 +398,28 @@ class MemoryLoopIntegrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(data["truncated"])
             self.assertEqual(len(data["tree_hash"]), 16)
 
+    async def test_default_on_injects_block(self) -> None:
+        # No AGENT_RUNTIME_MEMORY in the environment: the switch is on.
+        with tempfile.TemporaryDirectory() as tmp:
+            memory_root = _sandbox(tmp) / "memory"
+            memory_root.mkdir(parents=True)
+            (memory_root / "facts.md").write_text("x")
+            llm = FakeLLM([_plain_answer()])
+            tools = ToolRegistry([], workspace=_workspace(tmp))
+            trace = RunTrace(run_id="memory-default")
+            with mock.patch.dict(environ, {ROOT_ENV: tmp}, clear=False):
+                environ.pop(ENV_MEMORY, None)
+                await run_turn("hi", llm, tools, harness=HarnessSpec(),
+                               trace=trace)
+            self.assertIn("## Persistent memory",
+                          llm.messages[0][0]["content"])
+
     async def test_off_leaves_system_prompt_untouched(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             llm = FakeLLM([_plain_answer()])
             tools = ToolRegistry([], workspace=_workspace(tmp))
             trace = RunTrace(run_id="memory-off")
-            with mock.patch.dict(environ, {}, clear=False):
-                environ.pop(ENV_MEMORY, None)
+            with mock.patch.dict(environ, {ENV_MEMORY: "0"}):
                 await run_turn("hi", llm, tools, harness=HarnessSpec(),
                                trace=trace)
             system = llm.messages[0][0]
