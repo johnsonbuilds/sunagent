@@ -118,7 +118,7 @@ class WorkspaceTreeTests(unittest.TestCase):
             base = Path(root)
             for index in range(6):
                 (base / f"file{index}.txt").write_text(str(index))
-            with patch("webui.workspace.MAX_TREE_ENTRIES", 3):
+            with patch("webui.file_browser.MAX_TREE_ENTRIES", 3):
                 tree = WorkspaceBrowser(base).list_dir("")
             self.assertTrue(tree["truncated"])
             self.assertEqual(len(tree["entries"]), 3)
@@ -195,7 +195,7 @@ class WorkspaceReadTests(unittest.TestCase):
         with TemporaryDirectory() as root:
             base = Path(root)
             (base / "many.txt").write_text("a\nb\nc\nd\n")
-            with patch("webui.workspace.MAX_PREVIEW_LINES", 2):
+            with patch("webui.file_browser.MAX_PREVIEW_LINES", 2):
                 data = WorkspaceBrowser(base).read_file("many.txt")
             self.assertTrue(data["truncated"])
             self.assertEqual(data["lines"], 2)
@@ -205,8 +205,8 @@ class WorkspaceReadTests(unittest.TestCase):
         with TemporaryDirectory() as root:
             base = Path(root)
             (base / "big.txt").write_bytes(b"0123456789abcdef")
-            with patch("webui.workspace.MAX_PREVIEW_BYTES", 8), \
-                    patch("webui.workspace.PREVIEW_BYTES", 4):
+            with patch("webui.file_browser.MAX_PREVIEW_BYTES", 8), \
+                    patch("webui.file_browser.PREVIEW_BYTES", 4):
                 data = WorkspaceBrowser(base).read_file("big.txt")
             self.assertTrue(data["truncated"])
             self.assertEqual(data["content"], "0123")
@@ -351,7 +351,7 @@ class WorkspaceChangesTests(unittest.TestCase):
         with repo({"a.txt": b"a\n", "b.txt": b"b\n"}) as base:
             (base / "a.txt").write_text("a2\n")
             (base / "b.txt").write_text("b2\n")
-            with patch("webui.workspace.MAX_CHANGES", 1):
+            with patch("webui.git_inspector.MAX_CHANGES", 1):
                 data = WorkspaceBrowser(base).changes()
             self.assertTrue(data["truncated"])
             self.assertEqual(len(data["entries"]), 1)
