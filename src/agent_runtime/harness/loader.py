@@ -473,7 +473,7 @@ def list_harnesses(*, extra_dirs: Sequence[str | Path] | None = None,
     """Every selectable harness, sorted by id.
 
     Only ``harnesses/*.yaml`` is scanned — never subdirectories — so the archived
-    manifests under ``harnesses/archived/`` stay out of the picker.  A manifest
+    manifests under ``harnesses/archive/`` stay out of the picker.  A manifest
     that fails to load is logged and skipped instead of hiding the rest.
 
     Directories are scanned in precedence order and deduplicated by ``spec.id``

@@ -7,11 +7,19 @@ SunAgent is a modular, provider-agnostic runtime for tool-calling agents. The en
 - Any OpenAI-compatible Chat Completions endpoint, with streaming and reasoning replay
 - Harness genome with lineage and content hashes
 - Schema-validated tool calls; malformed model output never enters history
-- Context strategies (`full_history`, `compact_observations`, `llm_summary`) with output spilling
+- Context strategies (`full_history`, `compact_observations`, `llm_summary`, `turn_fold`) with output spilling
 - Per-category LLM retries, tool-error feedback, and a context-window hard gate
 - Two event streams: internal `RunTrace` JSONL and user-facing `EventEmitter`
 - Run-level metrics index plus a session-level observation page (tools, timing, tokens, cache, compaction)
 - CLI and browser UI over the same runtime
+
+## Design Principles
+
+Three constraints shape the code more than any feature:
+
+- **Observability is first-class.** Every run leaves a `RunTrace` JSONL and one `run.metrics` line, enough to reconstruct what happened without replaying the model. The `/observation` page reads those records directly.
+- **High cohesion, low coupling.** The loop knows nothing about HTTP or terminals; channels know nothing about the loop. Providers, executors and tools meet the engine through small protocols, and dependencies point inward.
+- **Lean, readable code.** Prefer the smallest design that works. An abstraction earns its place when a second real caller needs it, not before.
 
 ## Architecture
 
@@ -109,6 +117,8 @@ Basic auth is not encryption — keep it on localhost, use an SSH tunnel, or ter
 
 Six behavior genes define a run: `prompt`, `tools`, `control`, `context`, `recovery`, and `skills`. Manifests also reserve a no-op `verification: {enabled: false}` block for a future gate; it is parsed and versioned but ignored at runtime. Lineage lives beside them as `id`, `parent`, `mutation`, and `reason`. `genes_hash` covers genes only, so editing `reason` changes nothing behaviorally. Every trace starts with a harness header, keeping each run attributable.
 
+Three manifests are active: `general-v3` (the default), `coding-v3`, and `readonly-v2`. Retired versions live under `harnesses/archive/`; the runtime does not load them, but active manifests still name their archived parents so lineage stays intact.
+
 ```bash
 uv run python -m agent_runtime.harness tree      # family tree + warnings
 uv run python -m agent_runtime.harness derive    # create a child
@@ -149,6 +159,51 @@ Scripts are saved under `.scripts/`; long observations spill to `.outputs/`.
 
 Context strategies are `full_history`, `compact_observations` (deterministic folding over budget), `llm_summary` (structured LLM snapshot plus a verbatim recent tail), and `turn_fold` (fold completed tool rounds in place). A `memory/` listing is injected into the system prompt by default (set `AGENT_RUNTIME_MEMORY=0` to disable); the agent maintains it with file tools. The directory lives inside the agent sandbox (`<SUNAGENT_ROOT>/workspace/memory`), which is the only root the write lock allows, so the prompt spells every path relative to the sandbox and the model can keep writing there. A harness declaring `skills: [name]` loads `skills/<name>/SKILL.md` (relative to the process working directory by default; `AGENT_RUNTIME_SKILLS_DIR` overrides the directory). Each skill needs front-matter `name` and `version`, and its core body is capped at 4000 characters: put longer material in `skills/<name>/references/` and point to it from `SKILL.md`. The injected block declares playbook boundaries, versions, directories and precedence. No skills ship with the repo today.
 
+## Plugins
+
+A plugin is an ordinary Python package that extends SunAgent without forking it. It may contribute tools, extra harness manifests, and skill bundles. Discovery uses the standard `sunagent.plugins` entry-point group, so installing the package is the whole registration step. Contributions are isolated: a broken plugin is logged and skipped instead of taking the runtime down.
+
+Declare the entry point in the plugin's `pyproject.toml`:
+
+```toml
+[project.entry-points."sunagent.plugins"]
+myplugin = "my_package.plugin:MyPlugin"
+```
+
+Implement the three optional callbacks:
+
+```python
+from pathlib import Path
+
+from agent_runtime.plugins import PluginContext
+from agent_runtime.tools.spec import ToolSpec
+
+
+class MyPlugin:
+    name = "myplugin"
+    api_version = 1
+
+    def tool_specs(self, ctx: PluginContext) -> list[ToolSpec]:
+        async def hello(name: str = "world") -> str:
+            return f"hello {name}"
+
+        return [ToolSpec(
+            name="hello",
+            description="Say hello.",
+            parameters={"type": "object",
+                        "properties": {"name": {"type": "string"}}},
+            handler=hello,
+        )]
+
+    def harness_dirs(self) -> list[Path]:
+        return [Path(__file__).parent / "harnesses"]
+
+    def skills_dirs(self) -> list[Path]:
+        return [Path(__file__).parent / "skills"]
+```
+
+Install it (`uv add ./my-plugin` or `pip install -e .`), then add `hello` to a harness's `tools.enabled`. Plugin harnesses appear in the picker, and plugin skills resolve for any harness that declares them. `PLUGIN_API_VERSION` is the compatibility gate. See [`docs/plugin-architecture.md`](docs/plugin-architecture.md).
+
 ## Where it writes
 
 One knob, `SUNAGENT_ROOT` (default `~/.sunagent`), holds everything the runtime owns:
@@ -171,10 +226,11 @@ The model can read `state/` but never write it, so traces and audit logs stay ev
 | `SUNAGENT_ROOT` | `~/.sunagent` | the runtime root: `workspace/` (agent sandbox) + `state/` (sessions, traces, metrics, board) |
 | `AGENT_RUNTIME_STREAM` | `1` | set `0` to disable streaming |
 | `AGENT_RUNTIME_COMMAND_GUARD` | `blocklist` | `off`, `blocklist`, or `allowlist` |
+| `AGENT_RUNTIME_ALLOW_EXTERNAL_READS` | `1` | set `0` to keep file-tool reads inside the workspace |
 | `AGENT_RUNTIME_MEMORY` | on | set `0` to disable persistent memory (`workspace/memory/`) |
 | `AGENT_RUNTIME_WEBUI_HOST` / `PORT` | `127.0.0.1` / `8000` | Web UI bind address |
 
-See [`.env.example`](.env.example) for all knobs. Keep real keys out of Git.
+See [`.env.example`](.env.example) for the common knobs. Keep real keys out of Git.
 
 ## Evaluation
 
@@ -186,48 +242,24 @@ demand.
 
 ### The observation page
 
-`/observation` in the Web UI answers two questions per conversation: what it
-did (tools called, how often, how long, how many failed, what the context
-layer did) and what it cost (tokens, cache hits).
-
-| Endpoint | Source |
-|---|---|
-| `GET /api/observation/sessions` | `metrics/runs.jsonl`, grouped by `session_id` |
-| `GET /api/observation/sessions/{id}` | that session's traces (tool table, timeline, compaction events) |
-
-Filters are `range` (`24h` / `7d` / `30d` / `90d` / `all`), `origin`,
-`harness`, `model` and a free-text search; harness and model options come from
-the data, so they only list values that occur. The table sorts by last
-activity, runs, tool calls, failure rate, tokens or invalid summaries.
-
-Selecting a session opens a detail panel: totals (tokens, cache hit, TTFT,
-trace size), a stacked bar of where the wall time went (LLM / tools /
-compaction / overhead), one timeline row per run with a bar per LLM request,
-tool call and compaction, the tool table (calls, failures, failure rate, total
-time, error kinds) and the compaction/summary event table (attempts, duration,
-characters in → out, invalid reasons). A rate with an empty denominator
-renders `—`, never `0%`.
+`/observation` turns the run records into a per-session view: what each
+conversation did (tools, timing, compaction) and what it cost (tokens, cache
+hits). Filter by `range` (`24h` / `7d` / `30d` / `90d` / `all`), origin, harness,
+model or free text; open a session for its run timeline, tool table and
+compaction events.
 
 ## Observability and Tests
 
-Two recording layers per run:
+Each run writes two layers:
 
-- **`RunTrace`** (`state/traces/<run_id>.jsonl`) — the harness header on
-  line 1, a `run.config` record at run start, then spans (`agent`, `llm`,
-  `tool`) and policy events (context, retries, budgets, guards, skills), and a
-  final `run.metrics` record. Each record carries `run_id`, `event_id`,
-  `event_type`, `timestamp`, `iteration`, and `data`; tool arguments and
-  results are intentionally not stored.
-- **Run metrics index** (`state/metrics/runs.jsonl`) — one compact line per
-  run: outcome, iterations, tool calls and error kinds, token usage, latency
-  breakdown, TTFT, retries, compactions, policy blocks, edited files, error
-  stage/code. It carries the join keys (`origin`, `run_id`, `session_id`,
-  `task_id`, `run_index`, `harness_id`, `genes_hash`, `model`), so views slice
-  by origin, harness, model, or day without touching traces. Readers tolerate
-  unknown and missing fields, writes never fail a run, and
-  `uv run python scripts/rebuild_metrics.py --write` regenerates the index from
-  the traces (dry run without the flag) — deleting `metrics/` loses no
-  information.
+- **`RunTrace`** (`state/traces/<run_id>.jsonl`): harness header, `run.config`,
+  agent/LLM/tool spans, policy events, and a final `run.metrics`. Tool arguments
+  and results are intentionally not stored.
+- **`state/metrics/runs.jsonl`**: one compact line per run — outcome,
+  iterations, tool calls, tokens, latency, retries, compactions, error stage —
+  joinable by `run_id`, `session_id`, `harness_id` and `model`. Writes never
+  fail a run; `uv run python scripts/rebuild_metrics.py --write` rebuilds it
+  from traces.
 
 ```python
 from agent_runtime.agent import RunTrace, run_turn
@@ -238,13 +270,13 @@ answer = await run_turn("What's the weather in Singapore?", llm, tools, trace=tr
 
 ```bash
 uv run pytest -q
-uv run pytest tests/agent -q       # one area while iterating
-uv run pytest tests/webui -q       # observation store, API, and index budgets
+uv run pytest tests/agent -q     # one area while iterating
+uv run pytest tests/webui -q     # observation store, API, index budgets
 ```
 
 ## Docs
 
-[`user-facing-events-and-cli-renderer.md`](docs/user-facing-events-and-cli-renderer.md) · [`webui.md`](docs/webui.md) · [`observation.md`](docs/observation.md) · [`storage.md`](docs/storage.md) · [`agent-runtime-architecture-review.md`](docs/agent-runtime-architecture-review.md)
+[`user-facing-events-and-cli-renderer.md`](docs/user-facing-events-and-cli-renderer.md) · [`webui.md`](docs/webui.md) · [`observation.md`](docs/observation.md) · [`storage.md`](docs/storage.md) · [`architecture-review-1125.md`](docs/architecture-review-1125.md)
 
 ## Contributing
 

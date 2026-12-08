@@ -145,7 +145,18 @@ is rejected, for example).
 
 ## 6. `record`: Archive a Benchmark Run
 
-After a Harbor/Terminal-Bench job finishes:
+`record` derives an immutable record from a finished benchmark job directory.
+It still understands the job layout produced by the retired Harbor runner, so
+previously saved runs remain archivable:
+
+```text
+jobs/<job>/
+├── result.json                     # job result: stats.evals.<...>.reward_stats
+├── config.json                     # optional; datasets[0].name names the benchmark
+└── <trial>/
+    ├── result.json                 # trial_name, task_name, status, agent_info
+    └── agent/agent-runtime.jsonl   # first line is the harness header
+```
 
 ```bash
 python -m agent_runtime.harness record jobs/2026-08-18__19-45-39 \
@@ -155,29 +166,30 @@ python -m agent_runtime.harness record jobs/2026-08-18__19-45-39 \
 
 The record is extracted from the job directory — never hand-typed:
 
-- `harness_id` / `genes_hash` are read from the trial's own trace
-  header (`agent/agent-runtime.jsonl`)
-- per-task status comes from the job's `result.json` and reward stats
-- a job that mixes harnesses is rejected (one record = one harness)
+- `harness_id` / `genes_hash` are read from each trial's own trace header
+  (`agent/agent-runtime.jsonl`); a job that mixes harnesses is rejected
+  (one record = one harness)
+- per-task status comes from the trial's `result.json`; rewards come from
+  the job's `result.json`
+- `--model` overrides the model recorded from `agent_info.model_info`
 
-`score` follows the benchmark's own reward so it is comparable with
-Harbor's dataset metric: `rewards` counts the trials whose verifier
-returned reward 1.0, and `accuracy` is that count over every trial
-(errored trials included, worth 0). `errored` stays a diagnostic
+`score` follows the benchmark's own reward: `rewards` counts the trials
+whose verifier returned reward 1.0, and `accuracy` is that count over every
+trial (errored trials included, worth 0). `errored` stays a diagnostic
 subset and may overlap with `rewards`.
 
 Output: one immutable JSON in `evaluation/records/`:
 
 ```json
 {
-  "record_id": "2026-08-18__19-45-39__baseline-v0__terminal-bench-2",
-  "harness_id": "baseline-v0",
+  "record_id": "2026-08-18__19-45-39__general-v3__my-benchmark",
+  "harness_id": "general-v3",
   "genes_hash": "b6bc636c51d80d60",
   "model": "qwen3-coder",
-  "benchmark": "terminal-bench/terminal-bench-2",
+  "benchmark": "my/benchmark",
   "score": {"rewards": 1, "failed": 0, "total": 1, "accuracy": 1.0},
   "tasks": [
-    {"task": "terminal-bench/fix-git", "status": "passed",
+    {"task": "my-benchmark/fix-git", "status": "passed",
      "trace": "jobs/.../agent/agent-runtime.jsonl",
      "failure_mode": null}
   ],
@@ -233,7 +245,7 @@ python -m agent_runtime.harness tree
         ↓
 derive child (see the gene diff, change one gene)
         ↓
-AGENT_RUNTIME_HARNESS=<id> → run Terminal-Bench via Harbor
+AGENT_RUNTIME_HARNESS=<id> → run the benchmark under that harness
         ↓
 python -m agent_runtime.harness record jobs/<dir>
         ↓
