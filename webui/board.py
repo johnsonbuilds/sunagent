@@ -40,23 +40,23 @@ from .board_model import (
     BoardStorageError,
     BoardTask,
     BoardValidationError,
-    _as_float,
-    _clean_choice,
-    _clean_comment,
-    _clean_description,
-    _clean_error,
-    _clean_expects_artifact,
-    _clean_priority,
-    _clean_response,
-    _clean_status,
-    _clean_tags,
-    _clean_title,
-    _copy,
-    _normalize,
-    _queue_candidates,
-    _queue_key,
-    _release_comments,
-    _STATUS_INDEX,
+    as_float,
+    clean_choice,
+    clean_comment,
+    clean_description,
+    clean_error,
+    clean_expects_artifact,
+    clean_priority,
+    clean_response,
+    clean_status,
+    clean_tags,
+    clean_title,
+    copy_task,
+    normalize,
+    queue_candidates,
+    queue_key,
+    release_comments,
+    STATUS_INDEX,
 )
 
 if TYPE_CHECKING:  # pragma: no cover - import cycle only for type checkers
@@ -131,8 +131,8 @@ class BoardStore:
                                    self._path)
                     continue
                 loaded.append(task)
-            self._tasks = _normalize(loaded)
-            self._updated_at = _as_float(
+            self._tasks = normalize(loaded)
+            self._updated_at = as_float(
                 raw.get("updated_at") if isinstance(raw, dict) else None)
 
     def snapshot(self, sessions: "SessionStore") -> dict[str, Any]:
@@ -140,7 +140,7 @@ class BoardStore:
         with self._lock:
             tasks = sorted(
                 self._tasks,
-                key=lambda task: (_STATUS_INDEX[task.status], task.position,
+                key=lambda task: (STATUS_INDEX[task.status], task.position,
                                   task.created_at, task.id),
             )
             rendered: list[dict[str, Any]] = []
@@ -167,7 +167,7 @@ class BoardStore:
     def get(self, task_id: str) -> BoardTask | None:
         with self._lock:
             task = self._find(task_id)
-            return _copy(task) if task is not None else None
+            return copy_task(task) if task is not None else None
 
     def create(self, title: str, *, description: str,
                status: str = "backlog", priority: str = "normal",
@@ -175,14 +175,14 @@ class BoardStore:
                model: str | None = None,
                harness: str | None = None,
                expects_artifact: bool | None = None) -> dict[str, Any]:
-        title = _clean_title(title)
-        description = _clean_description(description)
-        status = _clean_status(status)
-        priority = _clean_priority(priority)
-        tags = _clean_tags(tags)
-        model = _clean_choice(model, "model")
-        harness = _clean_choice(harness, "harness")
-        expects_artifact = _clean_expects_artifact(expects_artifact)
+        title = clean_title(title)
+        description = clean_description(description)
+        status = clean_status(status)
+        priority = clean_priority(priority)
+        tags = clean_tags(tags)
+        model = clean_choice(model, "model")
+        harness = clean_choice(harness, "harness")
+        expects_artifact = clean_expects_artifact(expects_artifact)
         now = time.time()
         with self._lock:
             position = sum(1 for task in self._tasks
@@ -202,7 +202,7 @@ class BoardStore:
                 created_at=now,
                 updated_at=now,
             )
-            tasks = [_copy(current) for current in self._tasks] + [task]
+            tasks = [copy_task(current) for current in self._tasks] + [task]
             self._commit(tasks, now)
             created = self._find(task.id)
             assert created is not None
@@ -221,28 +221,28 @@ class BoardStore:
             if current is None:
                 raise BoardNotFoundError("task not found")
 
-            tasks = [_copy(task) for task in self._tasks]
+            tasks = [copy_task(task) for task in self._tasks]
             target = next(task for task in tasks if task.id == task_id)
 
             if "title" in patch:
-                target.title = _clean_title(patch["title"])
+                target.title = clean_title(patch["title"])
             if "description" in patch:
-                target.description = _clean_description(patch["description"])
+                target.description = clean_description(patch["description"])
             if "priority" in patch:
-                target.priority = _clean_priority(patch["priority"])
+                target.priority = clean_priority(patch["priority"])
             if "tags" in patch:
-                target.tags = _clean_tags(patch["tags"])
+                target.tags = clean_tags(patch["tags"])
             if "model" in patch:
-                target.model = _clean_choice(patch["model"], "model")
+                target.model = clean_choice(patch["model"], "model")
             if "harness" in patch:
-                target.harness = _clean_choice(patch["harness"], "harness")
+                target.harness = clean_choice(patch["harness"], "harness")
             if "expects_artifact" in patch:
-                target.expects_artifact = _clean_expects_artifact(
+                target.expects_artifact = clean_expects_artifact(
                     patch["expects_artifact"])
 
             new_status = target.status
             if "status" in patch:
-                new_status = _clean_status(patch["status"])
+                new_status = clean_status(patch["status"])
                 target.status = new_status
                 if new_status == "todo":
                     if not target.description.strip():
@@ -278,7 +278,7 @@ class BoardStore:
                 # still waiting for an answer.  A manual move is not an
                 # automatic interruption, so it starts from the normal
                 # prompt next time.
-                _release_comments(target, current.run_id)
+                release_comments(target, current.run_id)
                 target.resume_pending = False
                 target.prompt_started = False
 
@@ -337,12 +337,12 @@ class BoardStore:
         pending comment and sends the card back to Todo instead of
         Review.
         """
-        text = _clean_comment(body)
+        text = clean_comment(body)
         now = time.time()
         with self._lock:
             if self._find(task_id) is None:
                 raise BoardNotFoundError("task not found")
-            tasks = [_copy(task) for task in self._tasks]
+            tasks = [copy_task(task) for task in self._tasks]
             target = next(task for task in tasks if task.id == task_id)
             target.comments.append({
                 "id": f"comment-{uuid4().hex[:12]}",
@@ -395,7 +395,7 @@ class BoardStore:
         with self._lock:
             if self._find(task_id) is None:
                 return False
-            tasks = [_copy(task) for task in self._tasks
+            tasks = [copy_task(task) for task in self._tasks
                      if task.id != task_id]
             self._commit(tasks, now)
             logger.debug("webui.board.task_deleted id=%s", task_id)
@@ -405,21 +405,21 @@ class BoardStore:
     def next_todo(self) -> BoardTask | None:
         """The next task the executor would claim, without changing it."""
         with self._lock:
-            candidates = _queue_candidates(self._tasks)
+            candidates = queue_candidates(self._tasks)
             if not candidates:
                 return None
-            return _copy(min(candidates, key=_queue_key))
+            return copy_task(min(candidates, key=queue_key))
 
     def claim_next_todo(self) -> BoardTask | None:
         """Atomically move the highest-priority queued task to Doing."""
         now = time.time()
         with self._lock:
-            candidates = _queue_candidates(self._tasks)
+            candidates = queue_candidates(self._tasks)
             if not candidates:
                 return None
-            chosen = min(candidates, key=_queue_key)
+            chosen = min(candidates, key=queue_key)
             queued_at = chosen.queued_at
-            tasks = [_copy(task) for task in self._tasks]
+            tasks = [copy_task(task) for task in self._tasks]
             target = next(task for task in tasks if task.id == chosen.id)
             doing_count = sum(1 for task in tasks
                               if task.id != chosen.id
@@ -456,7 +456,7 @@ class BoardStore:
                         run_id=claimed.run_id, queued_at=queued_at,
                         queue_wait_ms=queue_wait_ms,
                         run_index=len(claimed.runs) + 1)
-            return _copy(claimed)
+            return copy_task(claimed)
 
     def mark_prompt_started(self, task_id: str, run_id: str) -> bool:
         """Record that the claimed run reached its turn.
@@ -472,7 +472,7 @@ class BoardStore:
                 return False
             if task.prompt_started:
                 return True
-            tasks = [_copy(current) for current in self._tasks]
+            tasks = [copy_task(current) for current in self._tasks]
             target = next(current for current in tasks
                           if current.id == task_id)
             target.prompt_started = True
@@ -501,8 +501,8 @@ class BoardStore:
             task = self._find(task_id)
             if task is None or task.status != "doing" or task.run_id != run_id:
                 return False
-            status = _clean_status(status)
-            tasks = [_copy(current) for current in self._tasks]
+            status = clean_status(status)
+            tasks = [copy_task(current) for current in self._tasks]
             target = next(current for current in tasks
                           if current.id == task_id)
             target.runs.append({
@@ -510,8 +510,8 @@ class BoardStore:
                 "started_at": target.started_at,
                 "finished_at": now,
                 "status": result,
-                "response": _clean_response(response),
-                "error": _clean_error(error),
+                "response": clean_response(response),
+                "error": clean_error(error),
             })
             pending = any(comment.get("run_id") is None
                           for comment in target.comments)
@@ -524,7 +524,7 @@ class BoardStore:
                 target.run_id = None
                 target.started_at = None
                 target.finished_at = now
-                target.last_error = _clean_error(error)
+                target.last_error = clean_error(error)
                 target.position = todo_count
             else:
                 column_count = sum(1 for current in tasks
@@ -533,7 +533,7 @@ class BoardStore:
                 target.status = status
                 target.queued_at = None
                 target.finished_at = now
-                target.last_error = _clean_error(error)
+                target.last_error = clean_error(error)
                 target.position = column_count
             target.resume_pending = False
             target.prompt_started = False
@@ -561,7 +561,7 @@ class BoardStore:
             task = self._find(task_id)
             if task is None or task.status != "doing" or task.run_id != run_id:
                 return False
-            tasks = [_copy(current) for current in self._tasks]
+            tasks = [copy_task(current) for current in self._tasks]
             target = next(current for current in tasks
                           if current.id == task_id)
             column_count = sum(1 for current in tasks
@@ -572,12 +572,12 @@ class BoardStore:
             target.run_id = None
             target.started_at = None
             target.finished_at = None
-            target.last_error = _clean_error(error)
+            target.last_error = clean_error(error)
             if resume:
                 target.resume_pending = True
             target.position = column_count
             target.updated_at = now
-            _release_comments(target, run_id)
+            release_comments(target, run_id)
             self._commit(tasks, now)
             logger.debug("webui.board.task_requeued id=%s", task_id)
             self._event("run_requeued", task_id=task_id, run_id=run_id,
@@ -588,7 +588,7 @@ class BoardStore:
         """Return executor-owned Doing tasks to Todo after a restart."""
         now = time.time()
         with self._lock:
-            tasks = [_copy(task) for task in self._tasks]
+            tasks = [copy_task(task) for task in self._tasks]
             changed = 0
             todo_count = sum(1 for task in tasks if task.status == "todo")
             recovered: list[tuple[str, str]] = []
@@ -597,7 +597,7 @@ class BoardStore:
                     recovered.append((task.id, task.run_id))
                     task.status = "todo"
                     task.queued_at = now
-                    _release_comments(task, task.run_id)
+                    release_comments(task, task.run_id)
                     task.run_id = None
                     task.started_at = None
                     task.finished_at = None
@@ -636,7 +636,7 @@ class BoardStore:
             session = sessions.create(title=task.title,
                                       model=task.model or model,
                                       harness=task.harness or harness)
-            tasks = [_copy(current) for current in self._tasks]
+            tasks = [copy_task(current) for current in self._tasks]
             target = next(current for current in tasks
                           if current.id == task_id)
             target.session_id = session.id
@@ -652,7 +652,7 @@ class BoardStore:
         with self._lock:
             if not any(task.session_id == session_id for task in self._tasks):
                 return
-            tasks = [_copy(task) for task in self._tasks]
+            tasks = [copy_task(task) for task in self._tasks]
             for task in tasks:
                 if task.session_id == session_id:
                     task.session_id = None
@@ -664,7 +664,7 @@ class BoardStore:
         """Drop links whose conversation no longer exists."""
         now = time.time()
         with self._lock:
-            tasks = [_copy(task) for task in self._tasks]
+            tasks = [copy_task(task) for task in self._tasks]
             changed = False
             for task in tasks:
                 if task.session_id and sessions.get(task.session_id) is None:
@@ -685,7 +685,7 @@ class BoardStore:
                                           "at": time.time(), **fields})
 
     def _commit(self, tasks: list[BoardTask], now: float) -> None:
-        normalized = _normalize(tasks)
+        normalized = normalize(tasks)
         record = {
             "version": BOARD_VERSION,
             "updated_at": now,

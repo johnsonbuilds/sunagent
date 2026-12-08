@@ -25,7 +25,7 @@ COMMENT_MAX = 10_000
 RESPONSE_MAX = 100_000
 RUN_STATUSES = ("completed", "error", "cancelled")
 
-_STATUS_INDEX = {status: index for index, status in enumerate(BOARD_STATUSES)}
+STATUS_INDEX = {status: index for index, status in enumerate(BOARD_STATUSES)}
 
 
 class BoardError(Exception):
@@ -44,7 +44,7 @@ class BoardStorageError(BoardError):
     """The board could not be written to disk."""
 
 
-def _as_float(value: Any) -> float:
+def as_float(value: Any) -> float:
     try:
         return float(value)
     except (TypeError, ValueError):
@@ -67,7 +67,7 @@ def _as_optional_text(value: Any) -> str | None:
     return text[:ERROR_MAX] if text else None
 
 
-def _clean_title(value: Any) -> str:
+def clean_title(value: Any) -> str:
     if not isinstance(value, str):
         raise BoardValidationError("title must be a string")
     title = value.strip()
@@ -79,7 +79,7 @@ def _clean_title(value: Any) -> str:
     return title
 
 
-def _clean_description(value: Any) -> str:
+def clean_description(value: Any) -> str:
     if not isinstance(value, str):
         raise BoardValidationError("description must be a string")
     description = value.strip()
@@ -91,7 +91,7 @@ def _clean_description(value: Any) -> str:
     return description
 
 
-def _clean_error(value: Any) -> str | None:
+def clean_error(value: Any) -> str | None:
     if value is None:
         return None
     text = str(value).strip()
@@ -106,7 +106,7 @@ def _load_choice(value: Any) -> str | None:
     return text[:CHOICE_MAX] if text else None
 
 
-def _clean_choice(value: Any, field: str) -> str | None:
+def clean_choice(value: Any, field: str) -> str | None:
     """Validate a model/harness id supplied by a client.
 
     ``None`` and the empty string both mean "use the service default".
@@ -129,7 +129,7 @@ def _load_expects_artifact(value: Any) -> bool | None:
     return value if isinstance(value, bool) else None
 
 
-def _clean_expects_artifact(value: Any) -> bool | None:
+def clean_expects_artifact(value: Any) -> bool | None:
     """Validate a client-supplied artifact requirement.
 
     ``None`` means "decide from the harness"; a string boolean is
@@ -144,7 +144,7 @@ def _clean_expects_artifact(value: Any) -> bool | None:
     return value
 
 
-def _clean_comment(value: Any) -> str:
+def clean_comment(value: Any) -> str:
     """Validate one user comment before it enters the board."""
     if not isinstance(value, str):
         raise BoardValidationError("comment must be a string")
@@ -157,7 +157,7 @@ def _clean_comment(value: Any) -> str:
     return body
 
 
-def _clean_response(value: Any) -> str:
+def clean_response(value: Any) -> str:
     """Keep the agent's final answer as-is, bounded for the board file."""
     if not isinstance(value, str):
         return ""
@@ -181,7 +181,7 @@ def _load_comments(value: Any) -> list[dict[str, Any]]:
         comments.append({
             "id": comment_id.strip(),
             "body": body.strip()[:COMMENT_MAX],
-            "created_at": _as_float(raw.get("created_at")),
+            "created_at": as_float(raw.get("created_at")),
             "run_id": _load_choice(raw.get("run_id")),
         })
     return comments
@@ -204,29 +204,29 @@ def _load_runs(value: Any) -> list[dict[str, Any]]:
         runs.append({
             "run_id": run_id.strip(),
             "started_at": _as_optional_float(raw.get("started_at")),
-            "finished_at": _as_float(raw.get("finished_at")),
+            "finished_at": as_float(raw.get("finished_at")),
             "status": status,
-            "response": _clean_response(raw.get("response")),
-            "error": _clean_error(raw.get("error")),
+            "response": clean_response(raw.get("response")),
+            "error": clean_error(raw.get("error")),
         })
     return runs
 
 
-def _clean_status(value: Any) -> str:
+def clean_status(value: Any) -> str:
     if value not in BOARD_STATUSES:
         raise BoardValidationError(
             "status must be one of " + ", ".join(BOARD_STATUSES))
     return value
 
 
-def _clean_priority(value: Any) -> str:
+def clean_priority(value: Any) -> str:
     if value not in BOARD_PRIORITIES:
         raise BoardValidationError(
             "priority must be one of " + ", ".join(BOARD_PRIORITIES))
     return value
 
 
-def _clean_tags(value: Any) -> list[str]:
+def clean_tags(value: Any) -> list[str]:
     if value is None:
         return []
     if not isinstance(value, list):
@@ -318,7 +318,7 @@ class BoardTask:
         if not isinstance(task_id, str) or not task_id.strip():
             return None
         try:
-            title = _clean_title(record.get("title"))
+            title = clean_title(record.get("title"))
         except BoardValidationError:
             return None
         status = record.get("status", "backlog")
@@ -350,8 +350,8 @@ class BoardTask:
         session_id = record.get("session_id")
         if not isinstance(session_id, str) or not session_id.strip():
             session_id = None
-        created_at = _as_float(record.get("created_at"))
-        updated_at = _as_float(record.get("updated_at")) or created_at
+        created_at = as_float(record.get("created_at"))
+        updated_at = as_float(record.get("updated_at")) or created_at
         return cls(id=task_id.strip(), title=title, description=description,
                    status=status, priority=priority, tags=tags,
                    comments=_load_comments(record.get("comments")),
@@ -372,7 +372,7 @@ class BoardTask:
                    created_at=created_at, updated_at=updated_at)
 
 
-def _copy(task: BoardTask) -> BoardTask:
+def copy_task(task: BoardTask) -> BoardTask:
     return replace(
         task,
         tags=list(task.tags),
@@ -381,7 +381,7 @@ def _copy(task: BoardTask) -> BoardTask:
     )
 
 
-def _release_comments(task: BoardTask, run_id: str) -> None:
+def release_comments(task: BoardTask, run_id: str) -> None:
     """Make the comments consumed by ``run_id`` pending again.
 
     Used when a run is interrupted or the human moves its card out of
@@ -393,24 +393,24 @@ def _release_comments(task: BoardTask, run_id: str) -> None:
             comment["run_id"] = None
 
 
-def _queue_key(task: BoardTask) -> tuple[int, int, int, float, str]:
+def queue_key(task: BoardTask) -> tuple[int, int, int, float, str]:
     """Priority first, then resumed cards within their own priority band."""
     return (-PRIORITY_WEIGHT[task.priority],
             0 if task.resume_pending else 1,
             task.position, task.created_at, task.id)
 
 
-def _queue_candidates(tasks: list[BoardTask]) -> list[BoardTask]:
+def queue_candidates(tasks: list[BoardTask]) -> list[BoardTask]:
     return [task for task in tasks
             if task.status == "todo" and task.queued_at is not None
             and task.description.strip()]
 
 
-def _normalize(tasks: list[BoardTask]) -> list[BoardTask]:
+def normalize(tasks: list[BoardTask]) -> list[BoardTask]:
     """Group tasks by column and renumber each column from zero."""
     ordered = sorted(
         tasks,
-        key=lambda task: (_STATUS_INDEX[task.status], task.position,
+        key=lambda task: (STATUS_INDEX[task.status], task.position,
                           task.created_at, task.id),
     )
     counters = {status: 0 for status in BOARD_STATUSES}
@@ -425,9 +425,27 @@ __all__ = [
     "BOARD_STATUSES",
     "BOARD_VERSION",
     "PRIORITY_WEIGHT",
+    "RUN_STATUSES",
+    "STATUS_INDEX",
     "BoardError",
     "BoardNotFoundError",
     "BoardStorageError",
     "BoardTask",
     "BoardValidationError",
+    "as_float",
+    "clean_choice",
+    "clean_comment",
+    "clean_description",
+    "clean_error",
+    "clean_expects_artifact",
+    "clean_priority",
+    "clean_response",
+    "clean_status",
+    "clean_tags",
+    "clean_title",
+    "copy_task",
+    "normalize",
+    "queue_candidates",
+    "queue_key",
+    "release_comments",
 ]

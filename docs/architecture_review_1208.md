@@ -15,8 +15,8 @@ SunAgent 的核心引擎（`src/agent_runtime/`，约 1.2 万行）工程纪律�
 | **故障分类与推理恢复** | 优秀 | `REPLAY / REFRESH / NUDGE` 分级清晰，针对思考模型退化有专门拦截 |
 | **上下文与观测归档** | 优秀 | Spill-at-birth 结构性不变量 + 基于 `usage` 锚点的 Token 校准 |
 | **可观测性与依赖约束** | 优秀 | `RunTrace` / `EventEmitter` 双流解耦，且有 `test_import_graph.py` 守护依赖方向 |
-| **安全与隔离边界** | 需加固 | 依赖 Docker 宿主机隔离，但容器内子进程仍会继承敏感环境变量 |
-| **WebUI 工程结构** | 待重构 | `workspace.py` / `board.py` / `server.py` 均超千行，HTTP 与编排逻辑耦合 |
+| **安全与隔离边界** | 已加固 | 子进程环境变量已脱敏（P0-1）；外部读取策略按决策保持现状（P0-2 跳过） |
+| **WebUI 工程结构** | 已重构 | `workspace.py` / `board.py` / `server.py` 已拆分，HTTP 与编排逻辑解耦（P1 完成） |
 
 ## 2. 核心架构亮点（建议长期保持）
 
@@ -46,22 +46,26 @@ SunAgent 的核心引擎（`src/agent_runtime/`，约 1.2 万行）工程纪律�
 
 ## 4. 改进计划（按执行优先级排序）
 
-### P0：容器内控制面与数据面低成本隔离（立即执行）
+> 执行状态（2026-12-08）：P0-1 已完成（`f95e99b`）；P1 已全部完成（`df8c865` / `3f55ccd` / `bcb7552`）；P0-2 按产品决策跳过。实施后全量测试通过（1101 passed, 2 skipped）。
+
+### P0：容器内控制面与数据面低成本隔离（P0-1 ✅ 已完成；P0-2 ⏭️ 已跳过）
 
 - **目标**：在不改变现有 `LocalShellExecutor` 架构的前提下，防止工具子进程读取运行时的控制面密钥与只读审计状态。
 - **涉及模块**：`src/agent_runtime/execution/local.py`、容器部署配置（`.env` / Dockerfile）。
 - **改造动作**：
-  1. 在 `LocalShellExecutor._execute` 调用 `subprocess.run` 时显式构造清洗后的 `env` 字典，剔除敏感控制面环境变量（`LLM_API_KEY`、`AGENT_RUNTIME_WEBUI_AUTH_USER`、`AGENT_RUNTIME_WEBUI_AUTH_PASSWORD` 等）。
-  2. 在 Docker 生产部署配置中默认设置 `AGENT_RUNTIME_ALLOW_EXTERNAL_READS=0`，将文件工具读取范围收口至 `SUNAGENT_ROOT/workspace`，防止模型越界读取 `SUNAGENT_ROOT/state/` 中的全量运行日志与凭证配置。
+  1. ✅ **已完成**（`f95e99b`）：在 `LocalShellExecutor._execute` 调用 `subprocess.run` 时显式构造清洗后的 `env` 字典，剔除敏感控制面环境变量（`LLM_API_KEY`、`AGENT_RUNTIME_WEBUI_AUTH_USER`、`AGENT_RUNTIME_WEBUI_AUTH_PASSWORD` 等），同时保留 `PATH` / `HOME` / `VIRTUAL_ENV` 等基础工具链。
+  2. ⏭️ **已跳过**（产品决策）：在 Docker 生产部署配置中默认设置 `AGENT_RUNTIME_ALLOW_EXTERNAL_READS=0`。当前保持读取范围现状，后续如需要再单独评估。
 
-### P1：WebUI 层领域解耦与模块瘦身（近期核心重构）
+### P1：WebUI 层领域解耦与模块瘦身（✅ 已完成）
 
 - **目标**：消除 `webui/workspace.py`（1,167 行）、`webui/board.py`（1,134 行）、`webui/server.py`（1,047 行）的巨石模块问题，使会话与看板编排能力可脱离 HTTP 层独立复用与测试。
 - **涉及模块**：`webui/server.py`、`webui/board.py`、`webui/workspace.py`、`webui/executor.py`。
 - **改造动作**：
-  1. **抽离编排服务层**：将 Session 生命周期控制、`_execute_turn`、SSE 事件总线封装及 `BoardExecutor` 调度协调逻辑从 `webui/server.py` 中抽离为独立服务模块（如 `webui/orchestrator.py` 或 `agent_runtime.orchestration`），`server.py` 仅保留 FastAPI 路由注册、参数校验（DTO）与鉴权中间件。
-  2. **拆分 `webui/workspace.py`**：将当前混杂的目录树浏览、文件内容读取与 Git 仓库/变更/Diff 解析拆分为独立模块（如 `file_browser.py` 与 `git_inspector.py`）。
-  3. **拆解 `webui/board.py`**：分离看板任务数据模型/状态机流转规则与 JSON 文件持久化存储逻辑，降低单文件复杂度。
+  1. ✅ **已完成**（`bcb7552`）：**抽离编排服务层**：将 Session 生命周期控制、`_execute_turn`、SSE 事件总线封装及 `BoardExecutor` 调度协调逻辑从 `webui/server.py` 中抽离为独立服务模块 `webui/orchestrator.py`，`server.py` 仅保留 FastAPI 路由注册、参数校验（DTO）与鉴权中间件。`server.py` 1046 → 740 行，`orchestrator.py` 421 行。
+  2. ✅ **已完成**（`df8c865`）：**拆分 `webui/workspace.py`**：将目录树浏览、文件内容读取与 Git 仓库/变更/Diff 解析拆分为独立模块 `file_browser.py`（362 行）与 `git_inspector.py`（850 行），`workspace.py` 收缩为 100 行门面。
+  3. ✅ **已完成**（`3f55ccd`）：**拆解 `webui/board.py`**：分离看板任务数据模型/状态机流转规则（`board_model.py`，433 行）与 JSON 文件持久化存储逻辑（`board.py` 758 行）。
+  4. ✅ **已完成**（收尾清理）：移除跨模块私有符号导入——`server.py` 仅依赖 `orchestrator` 公开接口（`AgentRunner`、`OrchestrationError`、`WebUIService`）；`board.py` / `board_model.py` 之间的复用符号改为公开命名并纳入 `__all__`。
+- **兼容性验证**：路由集合（30 条）与 Pydantic DTO 逐字未变，`board.json` 数据版本与字段结构未变，前端未改动；WebUI 263 项测试与全量测试均通过。
 
 ### P2：按需演进的运行时增强（远期储备，触发条件驱动）
 

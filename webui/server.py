@@ -47,8 +47,6 @@ from .orchestrator import (
     AgentRunner,
     OrchestrationError,
     WebUIService,
-    _record_run_metrics,
-    _session_sink,
 )
 from .sessions import STREAM_STOP, Session, SessionStore
 from .workspace import WorkspaceBrowser, WorkspaceError
@@ -211,7 +209,6 @@ def create_app(store: SessionStore | None = None,
         plugins=discover_plugins(),
         enable_executor=enable_executor,
         run_turn_fn=run_turn,
-        record_metrics_fn=_record_run_metrics,
     )
     runner = service.runner
     executor = service.executor

@@ -1336,8 +1336,8 @@ class BoardServerExecutionTests(unittest.TestCase):
             with patch.object(server, "credentials_from_env",
                               return_value=None), \
                     patch.object(server, "run_turn", fake_run_turn), \
-                    patch.object(server, "_record_run_metrics",
-                                 cancelled_metrics):
+                    patch("webui.orchestrator.record_run_metrics",
+                          cancelled_metrics):
                 app = server.create_app(sessions, board)
                 with TestClient(app) as client:
                     response = client.post("/api/board/tasks", json={

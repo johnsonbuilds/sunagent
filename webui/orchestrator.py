@@ -115,7 +115,7 @@ class AgentRunner:
         }
 
 
-def _session_sink(session: Session) -> Callable[[dict[str, Any]], None]:
+def session_sink(session: Session) -> Callable[[dict[str, Any]], None]:
     """Build the sink that feeds one session's frame bus."""
 
     def sink(frame: dict[str, Any]) -> None:
@@ -161,7 +161,7 @@ def _prepare_turn(session: Session, message: str, snapshot: TurnSnapshot,
         reasoning_echo=resolve_echo_reasoning(snapshot.llm),
     )
     events = EventEmitter(run_id=trace.run_id)
-    channel = WebUIChannel(sink=_session_sink(session))
+    channel = WebUIChannel(sink=session_sink(session))
     events.subscribe(channel)
 
     session.busy = True
@@ -180,7 +180,7 @@ async def _execute_turn(session: Session, message: str,
                         ) -> TurnOutcome:
     """Run one agent turn and report whether it completed cleanly."""
     if record_metrics_fn is None:
-        record_metrics_fn = _record_run_metrics
+        record_metrics_fn = record_run_metrics
     errors: list[tuple[str, str]] = []
     outcome: TurnOutcome | None = None
     failure: dict[str, str] | None = None
@@ -244,7 +244,7 @@ async def _execute_turn(session: Session, message: str,
             store.save(session)
 
 
-async def _record_run_metrics(trace: RunTrace, outcome: TurnOutcome | None,
+async def record_run_metrics(trace: RunTrace, outcome: TurnOutcome | None,
                               session: Session, run: RunRequest | None,
                               failure: dict[str, str] | None = None) -> None:
     """Close the run's metrics record, never masking the run's error."""
@@ -322,15 +322,15 @@ class WebUIService:
                  runner: AgentRunner | None = None,
                  plugins: "tuple[Plugin, ...] | None" = None,
                  enable_executor: bool = True,
-                 run_turn_fn: Callable[..., Any] = run_turn,
-                 record_metrics_fn: Callable[..., Any] = _record_run_metrics
+                 run_turn_fn: Callable[..., Any] | None = None,
+                 record_metrics_fn: Callable[..., Any] | None = None
                  ) -> None:
         self.sessions = sessions
         self.board = board
         self.runner = (runner if runner is not None
                        else AgentRunner(plugins=plugins))
-        self._run_turn = run_turn_fn
-        self._record_metrics = record_metrics_fn
+        self._run_turn = run_turn_fn or run_turn
+        self._record_metrics = record_metrics_fn or record_run_metrics
         self._enable_executor = enable_executor
         self.executor = BoardExecutor(
             board, sessions,

@@ -50,6 +50,8 @@ class WorkspaceBrowser:
 
     def __init__(self, root: str | Path | None = None) -> None:
         self._fixed_root = Path(root).expanduser().resolve() if root is not None else None
+        # The callbacks resolve ``self._git`` on first use: the two modules
+        # need each other, so the inspector is built after the browser.
         self._files = FileBrowser(
             self._root,
             ignore=lambda paths, directory: self._git.ignored_paths(paths, directory),

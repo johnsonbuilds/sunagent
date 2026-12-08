@@ -400,14 +400,14 @@ class SessionRouteTests(unittest.TestCase):
 class ChannelSinkTests(unittest.TestCase):
     def test_a_segment_frame_is_appended_to_the_transcript(self) -> None:
         try:
-            from webui.server import _session_sink
+            from webui.orchestrator import session_sink
         except ImportError:  # pragma: no cover - the web extra is optional
             self.skipTest("the web extra (FastAPI) is not installed")
 
         with TemporaryDirectory() as root:
             store = SessionStore(Path(root))
             session = store.create()
-            channel = WebUIChannel(sink=_session_sink(session))
+            channel = WebUIChannel(sink=session_sink(session))
 
             channel(AgentEvent("run-1", "e1", "agent.started", 0.0, 1, None, {}))
             channel(AgentEvent("run-1", "e2", "assistant.delta", 0.0, 1, None,
