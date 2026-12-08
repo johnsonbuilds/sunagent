@@ -18,7 +18,6 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Callable
-from uuid import uuid4
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
@@ -27,29 +26,9 @@ from pydantic import BaseModel, Field, StrictBool
 
 from dotenv import load_dotenv
 
-from agent_runtime import storage
-from agent_runtime.agent import RunTrace, run_turn
-from agent_runtime import storage
-from agent_runtime.runtime_config import RuntimeConfig, resolve_echo_reasoning
-from agent_runtime.channels.webui import WebUIChannel
-from agent_runtime.events import EventEmitter
-from agent_runtime.metrics import afinalize_run
-from agent_runtime.harness import (
-    HarnessError,
-    HarnessSpec,
-    list_harnesses,
-    resolve_harness,
-)
-from agent_runtime.model_catalog import (
-    ModelCatalog,
-    ModelCatalogError,
-    load_model_catalog,
-)
-from agent_runtime.plugins import (
-    Plugin,
-    discover_plugins,
-    resolve_runtime_config,
-)
+from agent_runtime.agent import run_turn
+from agent_runtime.model_catalog import ModelCatalog, ModelCatalogError
+from agent_runtime.plugins import discover_plugins
 
 from .auth import BasicAuthMiddleware, credentials_from_env
 from .board import (
@@ -64,9 +43,14 @@ from .observation import (
     ObservationNotFound,
     ObservationStore,
 )
-from .executor import BoardExecutor, RunRequest, TurnOutcome
+from .orchestrator import (
+    AgentRunner,
+    OrchestrationError,
+    WebUIService,
+    _record_run_metrics,
+    _session_sink,
+)
 from .sessions import STREAM_STOP, Session, SessionStore
-from .turn_context import TurnSnapshot, resolve_turn
 from .workspace import WorkspaceBrowser, WorkspaceError
 
 
@@ -204,75 +188,6 @@ class ExecutorStateRequest(BaseModel):
     paused: bool
 
 
-class AgentRunner:
-    """Defaults shared by every web UI session."""
-
-    def __init__(self, runtime: RuntimeConfig | None = None, *,
-                 plugins: "tuple[Plugin, ...] | None" = None) -> None:
-        # Discovered once: the picker, the harness resolver and every turn's
-        # tool registry must agree on the same plugin set.  ``plugins`` lets a
-        # caller (a test, or a launcher that already discovered them) inject
-        # the set instead of scanning the environment again.
-        self.plugins = discover_plugins() if plugins is None else tuple(plugins)
-        self.runtime = (runtime if runtime is not None
-                        else resolve_runtime_config(plugins=self.plugins))
-        self.catalog: ModelCatalog = load_model_catalog()
-        self.harness: HarnessSpec = self._resolve_harness()
-        listed = list_harnesses(extra_dirs=self.runtime.harness_dirs)
-        if not any(spec.id == self.harness.id for spec in listed):
-            listed = [self.harness, *listed]
-        self.harnesses: list[HarnessSpec] = listed
-        self.stream = self.runtime.streaming
-
-    def _resolve_harness(self) -> HarnessSpec:
-        try:
-            return resolve_harness(self.runtime.harness,
-                                   extra_dirs=self.runtime.harness_dirs)
-        except HarnessError as exc:
-            logger.warning("webui.harness.invalid error=%s", exc)
-            return resolve_harness(None, extra_dirs=self.runtime.harness_dirs)
-
-    def require_harness(self, harness_id: str) -> HarnessSpec:
-        """Resolve a harness id the picker offered, or 400."""
-        try:
-            return resolve_harness(harness_id,
-                                   extra_dirs=self.runtime.harness_dirs)
-        except HarnessError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-
-    def status(self) -> dict[str, Any]:
-        """Browser-safe startup view: ids and labels, never secrets."""
-        default_entry = self.catalog.default_entry
-        return {
-            "model": default_entry.model_id,
-            "harness": self.harness.id,
-            "models": self.catalog.public(),
-            "default_model": self.catalog.default,
-            # ``mutation`` is what the picker's info icon shows: the one
-            # gene change that produced this harness from its parent.
-            "harnesses": [{"id": spec.id, "mutation": spec.mutation,
-                           "reason": spec.reason}
-                          for spec in self.harnesses],
-            "default_harness": self.harness.id,
-            "stream": self.stream,
-            "tools": list(self.harness.tools.enabled),
-            "error": None,
-        }
-
-
-def _session_sink(session: Session) -> Callable[[dict[str, Any]], None]:
-    """Build the sink that feeds one session's frame bus."""
-
-    def sink(frame: dict[str, Any]) -> None:
-        if frame.get("type") == "segment":
-            segment = frame.get("segment")
-            if isinstance(segment, dict):
-                session.append_segment(segment)
-        session.bus.publish(frame)
-
-    return sink
-
-
 def _sse(frame: dict[str, Any]) -> str:
     """Render one frame as a server-sent event."""
     payload = json.dumps(frame, ensure_ascii=False, default=str)
@@ -291,69 +206,26 @@ def create_app(store: SessionStore | None = None,
     tasks = board if board is not None else BoardStore()
     tasks.load()
     browser = workspace if workspace is not None else WorkspaceBrowser()
-    try:
-        tasks.reconcile(sessions)
-    except BoardStorageError:
-        # A read-only board must not stop the chat UI from starting.
-        logger.warning("webui.board.reconcile_failed")
-    try:
-        tasks.recover_interrupted()
-    except BoardStorageError:
-        logger.warning("webui.board.recover_failed")
-    runner = AgentRunner()
-
-    def ensure_board_session(task_id: str) -> str:
-        session_id, _ = tasks.ensure_session(
-            task_id, sessions,
-            model=runner.catalog.default,
-            harness=runner.harness.id,
-        )
-        return session_id
-
-    async def run_board_task(session: Session, message: str,
-                             run: RunRequest) -> TurnOutcome:
-        if session.busy:
-            return TurnOutcome("busy", error="Session is busy")
-        session.model = session.model or runner.catalog.default
-        session.harness = session.harness or runner.harness.id
-        try:
-            snapshot = _resolve_snapshot(session, runner)
-            trace, events, channel, _ = _prepare_turn(
-                session, message, snapshot, sessions,
-                run_id=run.run_id, task_id=run.task_id,
-                run_index=run.run_index)
-        except HTTPException as exc:
-            return TurnOutcome("error", error=str(exc.detail))
-        except Exception as exc:
-            logger.exception("webui.board.turn_prepare_failed session=%s",
-                             session.id)
-            return TurnOutcome("error",
-                               error=str(exc) or "could not start the run")
-        return await _execute_turn(session, message, snapshot, trace, events,
-                                   channel, sessions, run=run)
-
-    executor = BoardExecutor(
-        tasks, sessions,
-        ensure_session=ensure_board_session,
-        run_turn=run_board_task,
+    service = WebUIService(
+        sessions, tasks,
+        plugins=discover_plugins(),
+        enable_executor=enable_executor,
+        run_turn_fn=run_turn,
+        record_metrics_fn=_record_run_metrics,
     )
+    runner = service.runner
+    executor = service.executor
 
     # The observation index reads the run metrics and joins them to the
     # session store; it is refreshed lazily on the first query after a write.
     observation = ObservationStore(sessions)
 
-    def board_snapshot() -> dict[str, Any]:
-        return {**tasks.snapshot(sessions), "executor": executor.status()}
-
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
         _install_exit_handlers()
-        if enable_executor:
-            executor.start()
+        service.start_executor()
         yield
-        # Stop the worker before the session stores close: this cancels
-        # the current turn and puts an interrupted task back in Todo.
-        await executor.stop()
+        await service.stop_executor()
         # Backstop for the paths that do not run the entry point: the
         # streams are closed even if the server was stopped abruptly.
         shutdown_active_sessions()
@@ -434,7 +306,7 @@ def create_app(store: SessionStore | None = None,
         if model:
             _require_model(runner.catalog, model)
         if harness:
-            runner.require_harness(harness)
+            _require_harness(runner, harness)
         session = sessions.create(
             title or None,
             model=model or runner.catalog.default,
@@ -459,7 +331,7 @@ def create_app(store: SessionStore | None = None,
                 raise HTTPException(
                     status_code=409,
                     detail="harness is locked for this session")
-            runner.require_harness(payload.harness or "")
+            _require_harness(runner, payload.harness or "")
 
         if payload.title is not None:
             session.title = payload.title.strip() or session.title
@@ -481,7 +353,7 @@ def create_app(store: SessionStore | None = None,
         if session is None:
             raise HTTPException(status_code=404, detail="session not found")
         executor.cancel_session(session_id)
-        await _cancel_session_turn(session)
+        await service.cancel_session_turn(session)
         if not sessions.delete(session_id):
             raise HTTPException(status_code=404, detail="session not found")
         try:
@@ -515,17 +387,10 @@ def create_app(store: SessionStore | None = None,
         if session.busy:
             raise HTTPException(status_code=409, detail="session is busy")
 
-        session.model = session.model or runner.catalog.default
-        session.harness = session.harness or runner.harness.id
-        snapshot = _resolve_snapshot(session, runner)
-
-        trace, events, channel, run_id = _prepare_turn(
-            session, message, snapshot, sessions)
-        task = asyncio.create_task(
-            _execute_turn(session, message, snapshot, trace, events,
-                          channel, sessions))
-        session.task = task
-        task.add_done_callback(lambda _: executor.wake())
+        try:
+            run_id = service.start_chat_turn(session, message)
+        except OrchestrationError as exc:
+            raise _orchestration_http_error(exc) from exc
         return {"run_id": run_id}
 
     @app.post("/api/sessions/{session_id}/cancel")
@@ -570,19 +435,19 @@ def create_app(store: SessionStore | None = None,
 
     @app.get("/api/board")
     async def get_board() -> dict[str, Any]:
-        return board_snapshot()
+        return service.board_snapshot()
 
     @app.patch("/api/board/executor")
     async def set_executor(payload: ExecutorStateRequest) -> dict[str, Any]:
         executor.set_paused(payload.paused)
-        return board_snapshot()
+        return service.board_snapshot()
 
     @app.post("/api/board/tasks", status_code=201)
     async def create_task(payload: CreateTaskRequest) -> dict[str, Any]:
         if payload.model:
             _require_model(runner.catalog, payload.model)
         if payload.harness:
-            runner.require_harness(payload.harness)
+            _require_harness(runner, payload.harness)
         try:
             tasks.create(payload.title, description=payload.description,
                          status=payload.status, priority=payload.priority,
@@ -593,7 +458,7 @@ def create_app(store: SessionStore | None = None,
             raise _board_http_error(exc) from exc
         if payload.status == "todo":
             executor.wake()
-        return board_snapshot()
+        return service.board_snapshot()
 
     @app.patch("/api/board/tasks/{task_id}")
     async def patch_task(task_id: str,
@@ -609,7 +474,7 @@ def create_app(store: SessionStore | None = None,
         if patch.get("model"):
             _require_model(runner.catalog, patch["model"])
         if patch.get("harness"):
-            runner.require_harness(patch["harness"])
+            _require_harness(runner, patch["harness"])
 
         linked = sessions.get(before.session_id) if before.session_id else None
         harness_edit = ("harness" in patch
@@ -643,7 +508,7 @@ def create_app(store: SessionStore | None = None,
             executor.cancel_task(task_id)
         if after.status == "todo":
             executor.wake()
-        return board_snapshot()
+        return service.board_snapshot()
 
     @app.delete("/api/board/tasks/{task_id}")
     async def delete_task(task_id: str,
@@ -658,27 +523,23 @@ def create_app(store: SessionStore | None = None,
             executor.cancel_session(task.session_id)
             session = sessions.get(task.session_id)
             if session is not None:
-                await _cancel_session_turn(session)
+                await service.cancel_session_turn(session)
             deleted_session = sessions.delete(task.session_id)
         try:
             tasks.delete(task_id)
         except BoardStorageError as exc:
             raise _board_http_error(exc) from exc
-        return {"board": board_snapshot(),
+        return {"board": service.board_snapshot(),
                 "deleted_session": deleted_session}
 
     @app.post("/api/board/tasks/{task_id}/session")
     async def create_task_session(task_id: str) -> dict[str, Any]:
         try:
-            session_id, created = tasks.ensure_session(
-                task_id, sessions,
-                model=runner.catalog.default,
-                harness=runner.harness.id,
-            )
+            session_id, created = service.ensure_board_session(task_id)
         except (BoardNotFoundError, BoardValidationError,
                 BoardStorageError) as exc:
             raise _board_http_error(exc) from exc
-        return {"board": board_snapshot(),
+        return {"board": service.board_snapshot(),
                 "session_id": session_id, "created": created}
 
     @app.get("/api/board/tasks/{task_id}")
@@ -698,7 +559,7 @@ def create_app(store: SessionStore | None = None,
                 BoardStorageError) as exc:
             raise _board_http_error(exc) from exc
         executor.wake()
-        return {"board": board_snapshot(), "detail": detail,
+        return {"board": service.board_snapshot(), "detail": detail,
                 "deferred": deferred}
 
     @app.get("/api/observation/sessions")
@@ -802,164 +663,6 @@ def create_app(store: SessionStore | None = None,
     return app
 
 
-def _prepare_turn(session: Session, message: str, snapshot: TurnSnapshot,
-                  store: SessionStore, *, run_id: str | None = None,
-                  task_id: str | None = None,
-                  run_index: int | None = None
-                  ) -> tuple[RunTrace, EventEmitter, WebUIChannel, str]:
-    """Record the user message and build one turn's I/O objects.
-
-    A board run arrives with its own ``run_id``; a chat turn gets a fresh
-    one.  The trace carries the same join keys as ``runs.jsonl`` so the
-    two can always be matched, and ``origin`` comes from the session.
-    """
-    run_id = run_id or f"run-{uuid4().hex[:12]}"
-    trace = RunTrace(run_id=run_id,
-                     output_path=_trace_path(run_id),
-                     harness=snapshot.harness,
-                     retain_events="control",
-                     origin=session.origin,
-                     session_id=session.id,
-                     task_id=task_id,
-                     run_index=run_index,
-                     model=snapshot.model)
-    trace.record_config(
-        runtime=snapshot.runtime,
-        model_params={"model": snapshot.model,
-                      "temperature": snapshot.runtime.temperature,
-                      "stream": snapshot.stream,
-                      "max_iterations": snapshot.harness.control.max_iterations},
-        tools=snapshot.tools.schemas,
-        # Same resolution the loop applies to TurnHistory, so run.config
-        # cannot drift from what the wire actually replays.
-        reasoning_echo=resolve_echo_reasoning(snapshot.llm),
-    )
-    events = EventEmitter(run_id=trace.run_id)
-    channel = WebUIChannel(sink=_session_sink(session))
-    events.subscribe(channel)
-
-    session.busy = True
-    session.append_user_message(message)
-    store.save(session)
-    return trace, events, channel, trace.run_id
-
-
-async def _execute_turn(session: Session, message: str,
-                        snapshot: TurnSnapshot, trace: RunTrace,
-                        events: EventEmitter, channel: WebUIChannel,
-                        store: SessionStore,
-                        run: RunRequest | None = None) -> TurnOutcome:
-    """Run one agent turn and report whether it completed cleanly."""
-    errors: list[tuple[str, str]] = []
-    outcome: TurnOutcome | None = None
-    failure: dict[str, str] | None = None
-
-    def collect_error(event: Any) -> None:
-        if event.event_type == "runtime.error":
-            # Keep the stage (``llm``, ``agent``, …): Phase 2 splits
-            # failure causes by it, and a blanket ``runtime`` erases that.
-            stage = str(event.data.get("stage") or "runtime")
-            errors.append((stage, str(event.data.get("error") or "run failed")))
-
-    unsubscribe = events.subscribe(collect_error)
-    try:
-        answer = await run_turn(message, snapshot.llm, snapshot.tools,
-                                conversation=session.conversation,
-                                harness=snapshot.harness,
-                                stream=snapshot.stream,
-                                trace=trace, events=events,
-                                runtime=snapshot.runtime,
-                                summarizer_factory=snapshot.summarizer_factory)
-    except asyncio.CancelledError:
-        session.bus.publish({"type": "run.error", "stage": "cancelled",
-                             "error": "run cancelled"})
-        raise
-    except Exception as exc:
-        logger.exception("webui.run.failed session=%s", session.id)
-        session.bus.publish({"type": "run.error", "stage": "runtime",
-                             "error": str(exc)})
-        outcome = TurnOutcome("error", trace.run_id,
-                              error=str(exc) or "run failed")
-        failure = {"stage": "runtime", "code": str(exc) or "run failed"}
-        return outcome
-    else:
-        if errors:
-            stage, message = errors[-1]
-            outcome = TurnOutcome("error", trace.run_id, answer=answer,
-                                  error=message)
-            failure = {"stage": stage, "code": message}
-            return outcome
-        outcome = TurnOutcome("completed", trace.run_id, answer=answer)
-        return outcome
-    finally:
-        # Every exit path (success, error, cancel) writes exactly one
-        # metrics record; the trace event and the JSONL line come from
-        # the same call so they cannot disagree.
-        #
-        # The nested ``try`` matters: recording awaits, so a second
-        # ``cancel()`` (double-click on Cancel, cancel-then-delete,
-        # shutdown) would otherwise skip the synchronous cleanup below
-        # and leave the session stuck ``busy`` forever.
-        try:
-            await _record_run_metrics(trace, outcome, session, run, failure)
-        finally:
-            unsubscribe()
-            channel.close()
-            events.close()
-            session.busy = False
-            session.updated_at = time.time()
-            session.task = None
-            store.save(session)
-
-
-async def _record_run_metrics(trace: RunTrace, outcome: TurnOutcome | None,
-                              session: Session, run: RunRequest | None,
-                              failure: dict[str, str] | None = None) -> None:
-    """Close the run's metrics record, never masking the run's error."""
-    try:
-        await afinalize_run(
-            trace,
-            status=_metrics_status(outcome),
-            answer=outcome.answer if outcome is not None else "",
-            error=failure,
-            origin=session.origin,
-            session_id=session.id,
-            task_id=run.task_id if run is not None else None,
-            run_index=run.run_index if run is not None else None,
-            # The trace is the run's real model; the session's is only a
-            # default and can differ after a per-request override.
-            model=trace.model or session.model or "",
-        )
-    except Exception:
-        logger.exception("webui.run.metrics_failed session=%s run=%s",
-                         session.id, trace.run_id)
-
-
-def _metrics_status(outcome: TurnOutcome | None) -> str:
-    if outcome is None:
-        return "cancelled"
-    if outcome.status == "completed":
-        return "completed"
-    if outcome.status == "cancelled":
-        return "cancelled"
-    # ``busy`` never starts a run; anything else is a failed run.
-    return "error"
-
-
-async def _cancel_session_turn(session: Session) -> None:
-    """Cancel and join a running turn before deleting its session."""
-    task = session.task
-    if task is None or task.done():
-        return
-    task.cancel()
-    try:
-        await task
-    except asyncio.CancelledError:
-        pass
-    except Exception:  # pragma: no cover - the turn already logs failures
-        logger.exception("webui.session.cancel_failed session=%s", session.id)
-
-
 def _session_detail(session: Session) -> dict[str, Any]:
     return {**session.summary(), "segments": session.segments}
 
@@ -1005,22 +708,16 @@ def _require_model(catalog: ModelCatalog, model_id: str) -> None:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _resolve_snapshot(session: Session, runner: AgentRunner) -> TurnSnapshot:
+def _require_harness(runner: AgentRunner, harness_id: str) -> None:
     try:
-        return resolve_turn(catalog=runner.catalog, model_id=session.model,
-                            harness_id=session.harness,
-                            base_runtime=runner.runtime,
-                            plugins=runner.plugins)
-    except (ModelCatalogError, HarnessError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
-    except Exception as exc:
-        logger.exception("webui.snapshot.failed session=%s model=%s",
-                         session.id, session.model)
-        reason = str(exc) or type(exc).__name__
-        raise HTTPException(
-            status_code=503,
-            detail=f"could not create the model client: {reason}",
-        ) from None
+        runner.require_harness(harness_id)
+    except OrchestrationError as exc:
+        raise _orchestration_http_error(exc) from exc
+
+
+def _orchestration_http_error(exc: OrchestrationError) -> HTTPException:
+    """Map a turn-orchestration failure to its response."""
+    return HTTPException(status_code=exc.status, detail=exc.message)
 
 
 def _require_session(store: SessionStore, session_id: str) -> Session:
@@ -1038,9 +735,6 @@ def _last_event_id(request: Request) -> int:
         return 0
 
 
-def _trace_path(run_id: str) -> Path:
-    """Where the trace of one turn is written."""
-    return storage.trace_path(run_id)
 
 
 __all__ = ["AgentRunner", "create_app"]
