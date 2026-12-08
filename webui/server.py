@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import shlex
 import signal
 import time
 import weakref
@@ -274,14 +275,22 @@ def create_app(store: SessionStore | None = None,
             raise HTTPException(status_code=500,
                                 detail="run.sh not found in the current directory")
 
+        # Land the restart script's output in webui.log. When it aborts (a
+        # stale harness, a failed frontend build) the reason must stay
+        # visible; the old server is already gone, so /dev/null made every
+        # failed restart look like a silent death.
+        log_path = (Path.cwd() / "webui.log").resolve()
+        command = (
+            f"exec >> {shlex.quote(str(log_path))} 2>&1; "
+            f'echo "[restart] $(date -Is) ./run.sh restart"; '
+            f"sleep {_RESTART_DELAY_SECONDS}; "
+            f"exec ./run.sh restart"
+        )
         try:
             await asyncio.create_subprocess_exec(
-                "bash", "-c",
-                f"sleep {_RESTART_DELAY_SECONDS}; exec ./run.sh restart",
+                "bash", "-c", command,
                 cwd=str(Path.cwd()),
                 stdin=asyncio.subprocess.DEVNULL,
-                stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
                 start_new_session=True,
             )
         except Exception as exc:

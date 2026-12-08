@@ -101,6 +101,7 @@ is_running() {
 
 cmd_start() {
   local harness="$DEFAULT_HARNESS"
+  local from_cli=0
 
   # 解析 ./run.sh start [--harness <harness>]，同时兼容 --harness=<harness>
   while [[ $# -gt 0 ]]; do
@@ -112,10 +113,12 @@ cmd_start() {
           return 1
         fi
         harness="$2"
+        from_cli=1
         shift 2
         ;;
       --harness=*)
         harness="${1#--harness=}"
+        from_cli=1
         if [[ -z "$harness" ]]; then
           echo "错误: --harness 需要一个值" >&2
           echo "用法: $0 start [--harness <harness>]" >&2
@@ -156,10 +159,11 @@ cmd_start() {
 
   sanitize_proxy_env
 
-  # 启动前校验 harness 是否存在，失败直接报错而不是静默回落。
-  # 校验交给 `webui --harness`（resolve_harness 会扫插件目录）；shell 层的
-  # ./harnesses/*.yaml 文件检查会误拒插件自带的 harness。
-  if [[ -n "$harness" ]]; then
+  # 显式 --harness 缺失属于用户输入错误，直接失败并列出可用 harness。
+  # 环境变量里的 harness 可能来自陈旧环境（例如已删除的 general-v1）；
+  # 交给 webui 解析（它认识插件目录），解析失败会告警并回退默认 harness，
+  # 而不是让整个重启因一个过期变量静默失败。
+  if [[ "$from_cli" == "1" && -n "$harness" ]]; then
     if [[ ! -f "harnesses/${harness}.yaml" && ! -f "$harness" ]]; then
       echo "错误: harness '$harness' 不存在（harnesses/${harness}.yaml 或文件路径 $harness）" >&2
       echo "可用 harness: $(ls harnesses/*.yaml 2>/dev/null | xargs -n1 basename 2>/dev/null | sed 's/\.yaml$//' | tr '\n' ' ')" >&2
@@ -179,9 +183,10 @@ cmd_start() {
     echo "启动 webui ... (http://${HOST}:${PORT})"
   fi
   # 后台启动，日志重定向到 log 文件，nohup 保证终端关闭后仍然运行
-  # harness 经由环境变量 + CLI 透传：环境变量覆盖 --reload 子进程，CLI 参数 fail-fast 校验
+  # CLI 指定的 harness 走 --harness 做 fail-fast 校验；环境变量继承来的
+  # 只放进环境，由 webui 解析并在失效时回退默认。
   local webui_args=(--host "$HOST" --port "$PORT")
-  if [[ -n "$harness" ]]; then
+  if [[ "$from_cli" == "1" && -n "$harness" ]]; then
     webui_args+=(--harness "$harness")
   fi
   if [[ -n "$harness" ]]; then

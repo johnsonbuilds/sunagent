@@ -46,18 +46,22 @@ def main() -> None:
                         help="restart the server when the source changes")
     parser.add_argument("--log-level", default="info",
                         help="uvicorn log level (default: info)")
-    parser.add_argument("--harness", default=os.getenv("AGENT_RUNTIME_HARNESS"),
+    parser.add_argument("--harness", default=None,
                         help="harness manifest to run (file path, id under "
                              "harnesses/, or omit for the default harness; "
                              "also set via AGENT_RUNTIME_HARNESS)")
     args = parser.parse_args()
 
-    if args.harness:
+    # An explicit --harness that does not resolve is a user error: fail fast.
+    # A value inherited from AGENT_RUNTIME_HARNESS may point at a manifest
+    # that was deleted since the environment was set; warn and fall back to
+    # the default harness instead of refusing to boot.
+    harness = args.harness or os.getenv("AGENT_RUNTIME_HARNESS")
+    if harness:
         # AgentRunner reads AGENT_RUNTIME_HARNESS from the environment, so
         # publish the CLI flag there. This also covers --reload, where the
         # reloader child builds the app itself and inherits the environment.
-        os.environ["AGENT_RUNTIME_HARNESS"] = args.harness
-        # Fail fast with a clear error instead of booting with a fallback.
+        os.environ["AGENT_RUNTIME_HARNESS"] = harness
         # Resolve through the same composition root as the app: a plugin
         # harness lives in a directory the plugin declares, so validating
         # with ``extra_dirs=None`` would only work by accident.
@@ -65,9 +69,13 @@ def main() -> None:
         from agent_runtime.plugins import resolve_runtime_config
         try:
             runtime = resolve_runtime_config()
-            resolve_harness(args.harness, extra_dirs=runtime.harness_dirs)
+            resolve_harness(harness, extra_dirs=runtime.harness_dirs)
         except HarnessError as exc:
-            parser.error(str(exc))
+            if args.harness:
+                parser.error(str(exc))
+            print(f"webui: AGENT_RUNTIME_HARNESS={harness!r} 不可用（{exc}），"
+                  f"回退到默认 harness", file=sys.stderr)
+            os.environ.pop("AGENT_RUNTIME_HARNESS", None)
 
     try:
         import uvicorn  # noqa: F401
