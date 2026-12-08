@@ -692,7 +692,7 @@ def resolve_runtime_config(*, plugins: Sequence[Plugin] | None = None) -> Runtim
   与 `run.config` 快照断言；`harness_dirs` / `skills_dirs` 默认 `None`（不是 `()`），
   `resolve_runtime_config()` 冻结为具体 `tuple`（无插件时 `()`）。
 - 打包 smoke：`uv build` 后在临时 venv `pip install dist/*.whl`，断言 `agent --help` 可运行、
-  `list_harnesses()` 含 `general-v1`、默认根目录是 `~/.sunagent` 且不在 `site-packages` 下。
+  `list_harnesses()` 含 `general-v3`、默认根目录是 `~/.sunagent` 且不在 `site-packages` 下。
 
 ### 10.2 私有 repo
 

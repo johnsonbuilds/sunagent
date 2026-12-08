@@ -58,7 +58,7 @@ class RunWiringFieldTests(unittest.TestCase):
             "AGENT_RUNTIME_COMMAND_GUARD": " AllowList ",
             "AGENT_RUNTIME_MEMORY": "on",
             "AGENT_RUNTIME_SKILLS_DIR": "/skills",
-            "AGENT_RUNTIME_HARNESS": "coding-v1",
+            "AGENT_RUNTIME_HARNESS": "coding-v3",
             "AGENT_RUNTIME_ALLOW_EXTERNAL_READS": "0",
         }
         with mock.patch.dict(environ, env, clear=True):
@@ -71,7 +71,7 @@ class RunWiringFieldTests(unittest.TestCase):
         self.assertFalse(config.allow_external_reads)
         self.assertEqual(config.memory_dir, "/root-x/workspace/memory")
         self.assertEqual(config.skills_dir, "/skills")
-        self.assertEqual(config.harness, "coding-v1")
+        self.assertEqual(config.harness, "coding-v3")
 
     def test_removed_variables_no_longer_move_the_paths(self) -> None:
         # No transitional aliases: the old knobs are ignored outright.

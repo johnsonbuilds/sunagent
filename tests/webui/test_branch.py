@@ -198,7 +198,7 @@ class BranchStoreTests(unittest.TestCase):
 
     def _parent(self, store: SessionStore):
         session = store.create("Audit runner", model="main",
-                               harness="general-v1")
+                               harness="general-v3")
         segments, messages = chat_transcript()
         session.segments = segments
         session.conversation.messages = messages
@@ -217,7 +217,7 @@ class BranchStoreTests(unittest.TestCase):
             self.assertNotEqual(child.id, parent.id)
             self.assertEqual(child.title, "Audit runner (branch)")
             self.assertEqual(child.model, "main")
-            self.assertEqual(child.harness, "general-v1")
+            self.assertEqual(child.harness, "general-v3")
             self.assertEqual(child.origin, "webui")
             self.assertEqual(child.segments, parent.segments)
             self.assertEqual(child.messages[:2], parent.messages[:2])

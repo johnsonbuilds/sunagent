@@ -14,13 +14,13 @@ from agent_runtime import metrics, run_records, trace_stats
 class RunConfigTests(unittest.TestCase):
     def test_round_trips_every_field(self) -> None:
         config = run_records.RunConfig(
-            run_id="run-1", origin="webui", harness_id="coding-v1",
+            run_id="run-1", origin="webui", harness_id="coding-v3",
             genes_hash="g8c1", model="deepseek-v4.1-flash",
             session_id="sess-1", task_id="task-1", run_index=2,
             model_params={"temperature": 0.2, "stream": True},
             tools=[{"name": "read_file", "parameters": {"type": "object"}}],
             runtime={"context_budget_tokens": 60000},
-            env={"AGENT_RUNTIME_HARNESS": "coding-v1"},
+            env={"AGENT_RUNTIME_HARNESS": "coding-v3"},
             git={"commit": "1626ef1", "dirty": True, "status_count": 3},
         )
 
@@ -43,7 +43,7 @@ class RunConfigTests(unittest.TestCase):
 class RunMetricsTests(unittest.TestCase):
     def _record(self) -> run_records.RunMetrics:
         return run_records.RunMetrics(
-            run_id="run-1", origin="webui", harness_id="coding-v1",
+            run_id="run-1", origin="webui", harness_id="coding-v3",
             genes_hash="g8c1", model="deepseek-v4.1-flash",
             session_id="sess-1", task_id="task-1", run_index=2,
             status="completed", started_at=1763700000.1,

@@ -40,7 +40,7 @@ class ResolveTurnTests(unittest.TestCase):
 
     def test_snapshot_binds_the_catalog_endpoint(self) -> None:
         snapshot = resolve_turn(catalog=self.catalog, model_id="main",
-                                harness_id="general-v1",
+                                harness_id="general-v3",
                                 base_runtime=self.base)
 
         self.assertEqual(snapshot.model, "main")
@@ -49,14 +49,14 @@ class ResolveTurnTests(unittest.TestCase):
         self.assertEqual(snapshot.runtime.api_key, "main-key")
         self.assertFalse(snapshot.stream)
         self.assertEqual(snapshot.llm.model, "main-model")
-        self.assertEqual(snapshot.harness.id, "general-v1")
+        self.assertEqual(snapshot.harness.id, "general-v3")
 
     def test_snapshots_are_independent(self) -> None:
         first = resolve_turn(catalog=self.catalog, model_id="main",
-                             harness_id="general-v1",
+                             harness_id="general-v3",
                              base_runtime=self.base)
         second = resolve_turn(catalog=self.catalog, model_id="other",
-                              harness_id="coding-v1",
+                              harness_id="coding-v3",
                               base_runtime=self.base)
 
         self.assertEqual(first.runtime.model, "main-model")
@@ -66,11 +66,11 @@ class ResolveTurnTests(unittest.TestCase):
     def test_unknown_model_is_reported(self) -> None:
         with self.assertRaises(ModelCatalogError):
             resolve_turn(catalog=self.catalog, model_id="nope",
-                         harness_id="general-v1", base_runtime=self.base)
+                         harness_id="general-v3", base_runtime=self.base)
 
     def test_summarizer_uses_the_same_endpoint(self) -> None:
         snapshot = resolve_turn(catalog=self.catalog, model_id="main",
-                                harness_id="general-v1",
+                                harness_id="general-v3",
                                 base_runtime=self.base)
 
         summarizer = snapshot.summarizer_factory()
@@ -83,7 +83,7 @@ class ResolveTurnTests(unittest.TestCase):
                              api_key="env-key", streaming=False,
                              summary_model="summary-model")
         snapshot = resolve_turn(catalog=self.catalog, model_id="main",
-                                harness_id="general-v1", base_runtime=base)
+                                harness_id="general-v3", base_runtime=base)
 
         self.assertEqual(snapshot.summarizer_factory().model, "summary-model")
 

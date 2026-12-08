@@ -26,7 +26,7 @@ from webui.sessions import SessionStore
 
 def _record(run_id, session_id="sess-a", **kwargs):
     now = time.time()
-    defaults = dict(run_id=run_id, origin="webui", harness_id="coding-v1",
+    defaults = dict(run_id=run_id, origin="webui", harness_id="coding-v3",
                     model="model-a", session_id=session_id,
                     started_at=now - 1.0, finished_at=now,
                     duration_ms=1000.0)
@@ -128,11 +128,11 @@ class ObservationStoreTests(unittest.TestCase):
 
     def test_a_deleted_session_falls_back_to_its_run(self):
         self._append(_record("run-1", session_id="sess-gone",
-                             model="model-z", harness_id="general-v1"))
+                             model="model-z", harness_id="general-v3"))
         row = self._store().sessions(range_="all")["rows"][0]
         self.assertIsNone(row["title"])
         self.assertEqual(row["model"], "model-z")
-        self.assertEqual(row["harness"], "general-v1")
+        self.assertEqual(row["harness"], "general-v3")
 
     def test_model_follows_the_latest_run_and_lists_all_of_them(self):
         now = time.time()
@@ -174,12 +174,12 @@ class ObservationStoreTests(unittest.TestCase):
             store.sessions(range_="all", origins=["nonsense"])
 
     def test_harness_and_model_filters(self):
-        self._append(_record("run-1", harness_id="coding-v1", model="a"),
+        self._append(_record("run-1", harness_id="coding-v3", model="a"),
                      _record("run-2", session_id="sess-b",
-                             harness_id="general-v1", model="b"))
+                             harness_id="general-v3", model="b"))
         store = self._store()
         self.assertEqual(
-            store.sessions(range_="all", harness="general-v1")["rows"][0]
+            store.sessions(range_="all", harness="general-v3")["rows"][0]
             ["session_id"], "sess-b")
         self.assertEqual(
             store.sessions(range_="all", model="a")["rows"][0]["session_id"],

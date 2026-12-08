@@ -206,7 +206,7 @@ class SessionStoreTests(unittest.TestCase):
     def test_model_and_harness_round_trip_through_disk(self) -> None:
         with TemporaryDirectory() as root:
             store = SessionStore(Path(root))
-            session = store.create(model="fast", harness="coding-v1")
+            session = store.create(model="fast", harness="coding-v3")
             session.append_user_message("Hello there")
             store.save(session)
 
@@ -215,7 +215,7 @@ class SessionStoreTests(unittest.TestCase):
             restored = reloaded.get(session.id)
             self.assertIsNotNone(restored)
             self.assertEqual(restored.model, "fast")
-            self.assertEqual(restored.harness, "coding-v1")
+            self.assertEqual(restored.harness, "coding-v3")
             self.assertTrue(restored.harness_locked)
 
     def test_a_legacy_record_without_a_selection_loads_as_unset(self) -> None:

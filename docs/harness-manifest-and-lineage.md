@@ -52,17 +52,17 @@ field always does.
 
 ```bash
 # CLI
-python run_agent.py --harness general-v1 "list the files"
+python run_agent.py --harness general-v3 "list the files"
 
 # or by manifest path
-python run_agent.py --harness harnesses/general-v1.yaml
+python run_agent.py --harness harnesses/general-v3.yaml
 
-# Harbor / Terminal-Bench (read by the HarborAgent adapter)
-export AGENT_RUNTIME_HARNESS=terminal-v1
+# or pin a harness for a whole session
+export AGENT_RUNTIME_HARNESS=coding-v3
 ```
 
-Unset means the default harness (`general-v1`), loaded from
-`harnesses/general-v1.yaml`: the generic task base that fits code,
+Unset means the default harness (`general-v3`), loaded from
+`harnesses/general-v3.yaml`: the generic task base that fits code,
 analysis, lookup and chat tasks alike. The built-in genome
 (`BUILTIN_HARNESS`, the dataclass defaults) keeps the neutral
 `baseline-v0` id and is only the fallback used when no manifest can be

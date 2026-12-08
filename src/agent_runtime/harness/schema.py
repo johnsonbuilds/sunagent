@@ -10,7 +10,7 @@ mutated one gene at a time:
 
 Every run records its harness id and a content hash of the genes, so a trace
 traces back to the exact harness that produced it.  The default is
-``general-v1``, the generic task base loaded from ``harnesses/general-v1.yaml``.
+``general-v3``, the generic task base loaded from ``harnesses/general-v3.yaml``.
 """
 
 from __future__ import annotations
@@ -33,7 +33,7 @@ ITERATION_LIMIT_NOTICE = (
 
 # The harness a run gets when nothing is requested: the generic task base that
 # fits code, analysis, lookup and chat tasks alike.
-DEFAULT_HARNESS_ID = "general-v1"
+DEFAULT_HARNESS_ID = "general-v3"
 
 
 def feed_error_and_continue(exc: Exception, *, tool: str | None = None) -> str:
@@ -318,5 +318,5 @@ class HarnessSpec:
 
 # The neutral built-in genome (the dataclass defaults).  It mirrors
 # harnesses/baseline-v0.yaml and is the fallback when no manifest can be found;
-# the harness a run actually gets by default is ``general-v1``.
+# the harness a run actually gets by default is ``general-v3``.
 BUILTIN_HARNESS = HarnessSpec()

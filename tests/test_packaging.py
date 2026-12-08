@@ -58,8 +58,8 @@ def _read(member_suffix: str) -> str:
 class WheelContentsTests(unittest.TestCase):
     def test_builtin_harnesses_are_packaged(self) -> None:
         names = _names()
-        self.assertIn("agent_runtime/harnesses/general-v1.yaml", names)
-        self.assertIn("agent_runtime/harnesses/coding-v1.yaml", names)
+        self.assertIn("agent_runtime/harnesses/general-v3.yaml", names)
+        self.assertIn("agent_runtime/harnesses/coding-v3.yaml", names)
 
     def test_the_cli_module_is_packaged(self) -> None:
         self.assertIn("agent_runtime/cli.py", _names())
@@ -135,7 +135,7 @@ class InstalledLayoutTests(unittest.TestCase):
         self.assertEqual(pinned_report["root"], str(root_path / "pinned"))
         self.assertEqual(pinned_report["state"],
                          str(root_path / "pinned" / "state"))
-        self.assertIn("general-v1", report["ids"])
+        self.assertIn("general-v3", report["ids"])
         self.assertEqual(helped.returncode, 0, helped.stderr)
         self.assertIn("usage:", helped.stdout)
         self.assertIn("--harness", helped.stdout)

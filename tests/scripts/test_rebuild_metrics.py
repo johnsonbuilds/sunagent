@@ -31,7 +31,7 @@ def write_trace(traces: Path, run_id: str, *, status: str = "completed",
     traces.mkdir(parents=True, exist_ok=True)
     path = traces / f"{run_id}.jsonl"
     lines = [json.dumps({"record_type": "harness", "run_id": run_id,
-                         "harness_id": "general-v1"})]
+                         "harness_id": "general-v3"})]
     if torn_line:
         # A killed writer leaves a half line; it must not lose the record.
         lines.append('{"run_id": "%s", "event_type": "agent.end"' % run_id)

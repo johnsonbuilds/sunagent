@@ -227,15 +227,15 @@ class BoardStoreTests(unittest.TestCase):
             created = self._create(
                 board, "Configured",
                 model="deepseek-v4.1-flash-1017",
-                harness="coding-v1",
+                harness="coding-v3",
             )
             self.assertEqual(created["model"], "deepseek-v4.1-flash-1017")
-            self.assertEqual(created["harness"], "coding-v1")
+            self.assertEqual(created["harness"], "coding-v3")
 
             reloaded = self._board(root)
             stored = reloaded.get(created["id"])
             self.assertEqual(stored.model, "deepseek-v4.1-flash-1017")
-            self.assertEqual(stored.harness, "coding-v1")
+            self.assertEqual(stored.harness, "coding-v3")
 
             cleared = reloaded.update(created["id"],
                                       {"model": "", "harness": None})
@@ -893,12 +893,12 @@ class BoardApiTests(unittest.TestCase):
             "title": "Configured",
             "description": "Configured description",
             "model": "main",
-            "harness": "coding-v1",
+            "harness": "coding-v3",
         })
         self.assertEqual(response.status_code, 201)
         task = response.json()["tasks"][0]
         self.assertEqual(task["model"], "main")
-        self.assertEqual(task["harness"], "coding-v1")
+        self.assertEqual(task["harness"], "coding-v3")
 
         response = self.client.post("/api/board/tasks", json={
             "title": "Unknown model",
@@ -937,7 +937,7 @@ class BoardApiTests(unittest.TestCase):
             "title": "Configured",
             "description": "Configured description",
             "model": "main",
-            "harness": "coding-v1",
+            "harness": "coding-v3",
         }).json()["tasks"][0]
 
         payload = self.client.post(
@@ -945,11 +945,11 @@ class BoardApiTests(unittest.TestCase):
         self.assertTrue(payload["created"])
         session = self.sessions.get(payload["session_id"])
         self.assertEqual(session.model, "main")
-        self.assertEqual(session.harness, "coding-v1")
+        self.assertEqual(session.harness, "coding-v3")
 
         linked = payload["board"]["tasks"][0]
         self.assertEqual(linked["session"]["model"], "main")
-        self.assertEqual(linked["session"]["harness"], "coding-v1")
+        self.assertEqual(linked["session"]["harness"], "coding-v3")
         self.assertFalse(linked["session"]["harness_locked"])
 
     def test_patch_syncs_a_linked_conversation(self) -> None:
@@ -957,7 +957,7 @@ class BoardApiTests(unittest.TestCase):
             "title": "Configured",
             "description": "Configured description",
             "model": "main",
-            "harness": "coding-v1",
+            "harness": "coding-v3",
         }).json()["tasks"][0]
         session_id = self.client.post(
             f"/api/board/tasks/{task['id']}/session", json={},
@@ -965,11 +965,11 @@ class BoardApiTests(unittest.TestCase):
 
         response = self.client.patch(
             f"/api/board/tasks/{task['id']}",
-            json={"model": "glm-5.3-flash", "harness": "general-v1"})
+            json={"model": "glm-5.3-flash", "harness": "general-v3"})
         self.assertEqual(response.status_code, 200)
         session = self.sessions.get(session_id)
         self.assertEqual(session.model, "glm-5.3-flash")
-        self.assertEqual(session.harness, "general-v1")
+        self.assertEqual(session.harness, "general-v3")
 
         # Clearing the card also clears the linked conversation.
         response = self.client.patch(
@@ -984,7 +984,7 @@ class BoardApiTests(unittest.TestCase):
             "title": "Active",
             "description": "Active description",
             "model": "main",
-            "harness": "coding-v1",
+            "harness": "coding-v3",
         }).json()["tasks"][0]
         session_id = self.client.post(
             f"/api/board/tasks/{task['id']}/session", json={},
@@ -997,19 +997,19 @@ class BoardApiTests(unittest.TestCase):
 
         response = self.client.patch(
             f"/api/board/tasks/{task['id']}",
-            json={"harness": "general-v1"})
+            json={"harness": "general-v3"})
         self.assertEqual(response.status_code, 409)
         stored = self._tasks()[0]
-        self.assertEqual(stored["harness"], "coding-v1")
-        self.assertEqual(self.sessions.get(session_id).harness, "coding-v1")
+        self.assertEqual(stored["harness"], "coding-v3")
+        self.assertEqual(self.sessions.get(session_id).harness, "coding-v3")
 
         # Clearing is a harness change too, so it is rejected as well.
         response = self.client.patch(
             f"/api/board/tasks/{task['id']}",
             json={"harness": ""})
         self.assertEqual(response.status_code, 409)
-        self.assertEqual(self._tasks()[0]["harness"], "coding-v1")
-        self.assertEqual(self.sessions.get(session_id).harness, "coding-v1")
+        self.assertEqual(self._tasks()[0]["harness"], "coding-v3")
+        self.assertEqual(self.sessions.get(session_id).harness, "coding-v3")
 
         response = self.client.patch(
             f"/api/board/tasks/{task['id']}",

@@ -40,7 +40,7 @@ async def _run() -> None:
         metavar="PATH_OR_ID",
         default=os.getenv("AGENT_RUNTIME_HARNESS"),
         help="harness manifest to run (file path, id under harnesses/, "
-             "or omit for the default harness, general-v1)",
+             "or omit for the default harness, general-v3)",
     )
     parser.add_argument("prompt", nargs="*", help="prompt to send; omit for interactive mode")
     parser.add_argument("--trace-chunks", choices=["on", "off"], default="off",

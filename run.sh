@@ -14,9 +14,9 @@
 #   ./run.sh logs                     # 查看实时日志
 #   ./run.sh build                    # 重新构建 Next.js 前端
 #
-# 启动时指定 harness（任选其一，优先级 CLI > 环境变量 > 默认 general-v1）:
+# 启动时指定 harness（任选其一，优先级 CLI > 环境变量 > 默认 general-v3）:
 #   ./run.sh start --harness coding-v3
-#   ./run.sh start --harness general-v2
+#   ./run.sh start --harness general-v3
 #   AGENT_RUNTIME_HARNESS=coding-v3 ./run.sh start
 #
 # 环境变量（可选）:
@@ -37,7 +37,7 @@ PID_FILE="$ROOT_DIR/.webui.pid"
 LOG_FILE="$ROOT_DIR/webui.log"
 FRONTEND_DIR="$ROOT_DIR/webui/frontend"
 
-# 启动时默认使用的 harness：显式 --harness > 环境变量 > 不指定（webui 侧回落 general-v1）
+# 启动时默认使用的 harness：显式 --harness > 环境变量 > 不指定（webui 侧回落 general-v3）
 DEFAULT_HARNESS="${AGENT_RUNTIME_HARNESS:-}"
 
 # httpx（openai 客户端底层）只接受 http/https 代理；ALL_PROXY 里常见的
@@ -127,7 +127,7 @@ cmd_start() {
         echo "用法: $0 start [--harness <harness>]"
         echo ""
         echo "  --harness <harness>  harness id（如 coding-v3）或 manifest 路径，省略则用"
-        echo "                       AGENT_RUNTIME_HARNESS，仍省略则用默认 general-v1"
+        echo "                       AGENT_RUNTIME_HARNESS，仍省略则用默认 general-v3"
         return 0
         ;;
       *)

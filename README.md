@@ -50,13 +50,13 @@ Run one prompt, or omit it for interactive mode:
 
 ```bash
 uv run agent "List the files in the current directory"
-uv run agent --harness coding-v2 "Fix the failing test"
+uv run agent --harness coding-v3 "Fix the failing test"
 uv run agent --trace ~/.sunagent/state/traces/demo.jsonl "Inspect the repo"
 ```
 
 `agent` is the installed console script (`agent_runtime.cli`);
 `uv run python run_agent.py` still works from a checkout as a shim.
-Without `--harness`, the runtime uses `AGENT_RUNTIME_HARNESS`, then `general-v1`.
+Without `--harness`, the runtime uses `AGENT_RUNTIME_HARNESS`, then `general-v3`.
 
 ### File tool boundary
 
@@ -167,7 +167,7 @@ The model can read `state/` but never write it, so traces and audit logs stay ev
 |---|---|---|
 | `LLM_API_KEY` / `LLM_BASE_URL` / `MODEL_ID` | — | provider connection |
 | `AGENT_RUNTIME_MODEL_CATALOG` | `./model.json` | per-model endpoints for the Web UI picker |
-| `AGENT_RUNTIME_HARNESS` | `general-v1` | default harness |
+| `AGENT_RUNTIME_HARNESS` | `general-v3` | default harness |
 | `SUNAGENT_ROOT` | `~/.sunagent` | the runtime root: `workspace/` (agent sandbox) + `state/` (sessions, traces, metrics, board) |
 | `AGENT_RUNTIME_STREAM` | `1` | set `0` to disable streaming |
 | `AGENT_RUNTIME_COMMAND_GUARD` | `blocklist` | `off`, `blocklist`, or `allowlist` |

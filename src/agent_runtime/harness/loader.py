@@ -87,7 +87,7 @@ def _positive_int(value: Any, label: str, default: int) -> int:
 
 @lru_cache(maxsize=1)
 def default_harness() -> HarnessSpec:
-    """The default harness: ``harnesses/general-v1.yaml``.
+    """The default harness: ``harnesses/general-v3.yaml``.
 
     Falls back to the built-in neutral genome (baseline-v0) when the manifest is
     unavailable, e.g. a wheel install without the repo.  Plugin directories are

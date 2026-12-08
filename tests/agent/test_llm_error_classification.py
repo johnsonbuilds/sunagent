@@ -290,7 +290,7 @@ class GenomeTests(unittest.TestCase):
         self.assertEqual(spec.recovery.llm_errors["invalid_request"].max_retries, 0)
 
     def test_the_live_coding_harness_does_not_retry_rejections(self) -> None:
-        spec = load_named_harness("coding-v1")
+        spec = load_named_harness("coding-v3")
 
         # The genome that produced the incident keeps its provider retries…
         self.assertEqual(spec.recovery.llm_errors["provider_error"].max_retries, 6)
