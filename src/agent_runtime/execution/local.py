@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -10,6 +11,31 @@ from typing import Any
 
 from .base import paginate_lines, truncate_result
 from .guard import CommandGuard, GuardDecision, guard_for_runtime
+
+# Control-plane secrets that must never reach tool subprocesses.  Exact names
+# cover the runtime's own credentials; the suffix rules also catch keys
+# injected through the model catalog (``${DEEPSEEK_API_KEY}`` and friends)
+# without enumerating every provider.
+_SECRET_ENV_NAMES = frozenset({
+    "LLM_API_KEY",
+    "AGENT_RUNTIME_WEBUI_AUTH_USER",
+    "AGENT_RUNTIME_WEBUI_AUTH_PASSWORD",
+})
+_SECRET_ENV_SUFFIXES = ("_API_KEY", "_SECRET", "_PASSWORD", "_TOKEN")
+
+
+def _is_secret_env(name: str) -> bool:
+    return name in _SECRET_ENV_NAMES or name.upper().endswith(_SECRET_ENV_SUFFIXES)
+
+
+def _sanitized_env() -> dict[str, str]:
+    """Process env minus control-plane secrets, for tool subprocesses.
+
+    A blacklist rather than an empty environment: PATH, HOME, VIRTUAL_ENV,
+    LANG and everything else must survive so python3, git and uv still work.
+    """
+    return {name: value for name, value in os.environ.items()
+            if not _is_secret_env(name)}
 
 
 def _text(value: Any) -> str:
@@ -32,7 +58,7 @@ def _error_result(started: float, exc: BaseException,
 
 
 class LocalShellExecutor:
-    """Execute shell commands in the current Python process environment.
+    """Execute shell commands with the process environment minus secrets.
 
     Commands pass through a :class:`CommandGuard` first (policy from
     ``RuntimeConfig.command_guard_mode``, default ``blocklist``); a blocked
@@ -83,6 +109,7 @@ class LocalShellExecutor:
                 text=True,
                 shell=True,
                 check=False,
+                env=_sanitized_env(),
             )
         except subprocess.TimeoutExpired as exc:
             return _error_result(started, exc, exc.stdout, exc.stderr)
