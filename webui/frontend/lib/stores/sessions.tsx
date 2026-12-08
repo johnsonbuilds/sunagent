@@ -164,6 +164,9 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
   const bootedRef = useRef(false);
   const selectionRef = useRef(0);
   const handleFrameRef = useRef<(frame: Frame) => void>(() => {});
+  const recoverStreamRef = useRef<
+    (sessionId: string, source: EventSource) => void
+  >(() => {});
 
   useEffect(() => {
     if (!config.loaded) return;
@@ -212,6 +215,15 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
         `/api/sessions/${sessionId}/events`,
       );
       streamRef.current = source;
+      source.onopen = () => {
+        // The server's frame counter restarts at 0 with the process, so a
+        // Last-Event-ID from before a restart would drop every new frame.
+        lastSeqRef.current = 0;
+        // A recovered stream must not leave the red badge behind.
+        setStatus((current) =>
+          current?.label === "statusReconnecting" ? null : current,
+        );
+      };
       source.onmessage = (event) => {
         let frame: Frame;
         try {
@@ -222,6 +234,13 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
         handleFrameRef.current(frame);
       };
       source.onerror = () => {
+        if (source.readyState === EventSource.CLOSED) {
+          // The browser only retries a stream that dropped; a refused one
+          // (404 for a deleted conversation, 401, 5xx) stays closed, so a
+          // "reconnecting" badge would never clear.
+          recoverStreamRef.current(sessionId, source);
+          return;
+        }
         // The browser reconnects on its own and replays with
         // Last-Event-ID, so the stream recovers without user action.
         setStatus({ label: "statusReconnecting", kind: "error" });
@@ -287,6 +306,30 @@ export function SessionsProvider({ children }: { children: ReactNode }) {
       showToast(errorMessage(error), "error");
     }
   }, [refreshSessions, selectSession, showToast]);
+
+  const recoverStream = useCallback(
+    async (sessionId: string, source: EventSource) => {
+      // A newer selection already replaced this stream.
+      if (streamRef.current !== source) return;
+      let list: SessionSummary[];
+      try {
+        list = await refreshSessions();
+      } catch (error) {
+        showToast(errorMessage(error), "error");
+        return;
+      }
+      if (streamRef.current !== source) return;
+      if (list.some((item) => item.id === sessionId)) {
+        showToast(t("streamLostToast"), "error");
+        return;
+      }
+      showToast(t("conversationNotFound"), "error");
+      if (list.length) await selectSession(list[0].id);
+      else await newSession();
+    },
+    [newSession, refreshSessions, selectSession, showToast, t],
+  );
+  recoverStreamRef.current = recoverStream;
 
   const changeModel = useCallback(
     async (model: string) => {

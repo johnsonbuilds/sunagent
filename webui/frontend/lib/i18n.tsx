@@ -42,6 +42,8 @@ const en = {
   deleteConversation: "Delete conversation",
   conversationTitle: "Conversation title",
   conversationNotFound: "That conversation no longer exists.",
+  streamLostToast:
+    "The live connection was closed. Refresh the page to reconnect.",
   deleteConversationConfirm: 'Delete "{title}"?',
   sessionActions: "Conversation actions",
   viewDetails: "View details",
@@ -354,6 +356,7 @@ const zh: Record<MessageKey, string> = {
   deleteConversation: "删除会话",
   conversationTitle: "会话标题",
   conversationNotFound: "该会话不存在或已被删除。",
+  streamLostToast: "实时连接已断开，请刷新页面重新连接。",
   deleteConversationConfirm: "删除“{title}”？",
   sessionActions: "会话操作",
   viewDetails: "查看详情",
