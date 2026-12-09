@@ -2,7 +2,15 @@
 
 > A small, readable Agent Runtime built from first principles.
 
-SunAgent is a modular, provider-agnostic runtime for tool-calling agents. The engine (loop, tracing, events, executors) stays stable; everything that shapes an agent's behavior — prompt, tools, limits, context, recovery, skills — is versioned data in a YAML **harness manifest**.
+SunAgent is a modular, provider-agnostic runtime for tool-calling agents. The engine
+(loop, tracing, events, executors) stays stable; everything that shapes an agent's
+behavior — prompt, tools, limits, context, recovery, skills — is versioned data in a
+YAML **harness manifest**.
+SunAgent is also a general-purpose runtime for domain-specific agents. Agents built on the SunAgent
+runtime are not general-purpose agents, but domain-specific agents. Different agents have different
+harnesses, binding different tools and skills, and can even customize different Web UIs.
+Therefore, SunAgent does not implement skills routing like a general-purpose agent, nor does it
+support dynamically loading skills from an external skills market.
 
 - Any OpenAI-compatible Chat Completions endpoint, with streaming and reasoning replay
 - Harness genome with lineage and content hashes
@@ -273,10 +281,6 @@ uv run pytest -q
 uv run pytest tests/agent -q     # one area while iterating
 uv run pytest tests/webui -q     # observation store, API, index budgets
 ```
-
-## Docs
-
-[`user-facing-events-and-cli-renderer.md`](docs/user-facing-events-and-cli-renderer.md) · [`webui.md`](docs/webui.md) · [`observation.md`](docs/observation.md) · [`storage.md`](docs/storage.md) · [`architecture-review-1125.md`](docs/architecture-review-1125.md)
 
 ## Contributing
 
