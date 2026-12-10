@@ -1,41 +1,51 @@
-# Web UI — Usage Guide
+# Web Console — Usage Guide
 
-The web UI is a **channel**. It consumes exactly the same user-facing
-agent events as the CLI and decides on its own how to present them. The
-runtime knows nothing about HTTP, SSE, sessions, or the browser.
+The console is a **domain app**, not the runtime's built-in UI.  It lives in
+the separate [`sunagent-browser`](../sunagent-browser) checkout and composes
+the generic host with its own board workflow and Next.js front end.  The host
+contract is documented in [`host-contract.md`](host-contract.md).
+
+The event path is still a channel: the runtime knows nothing about HTTP, SSE,
+sessions, or the browser.
 
 ```
 agent_runtime.events.EventEmitter
         ↓  AgentEvent stream
 agent_runtime.channels.webui.WebUIChannel      ← frames, no I/O
         ↓  JSON frames
-webui.sessions.FrameBus                        ← fan-out per session
+sunagent_host.sessions.FrameBus                ← host: fan-out per session
         ↓  SSE
 browser
 ```
 
-The web UI has two pieces:
+The stack has three pieces:
 
-* a **Next.js front end** in `webui/frontend/` (App Router, TypeScript,
-  React), and
-* a **FastAPI host** in `webui/` that owns the sessions and serves the
-  front end's static export.
+* a **generic host** (`sunagent_host`, in this repository) that owns sessions,
+  turns, the frame bus, observation, workspace inspection and the HTTP
+  binding;
+* a **domain app** (`sunagent-browser`) that adds the task board, its domain
+  routes, and static-export hosting;
+* a **Next.js front end** in `sunagent-browser/frontend/` (App Router,
+  TypeScript, React).
 
-In production the front end is exported with `output: "export"` and
-served by FastAPI, so the page, the API, and the SSE stream share one
-origin (and one basic-auth challenge) with no Node server in the middle.
+In production the front end is exported with `output: "export"` and served by
+the domain app's FastAPI process, so the page, the API, and the SSE stream
+share one origin (and one basic-auth challenge) with no Node server in the
+middle.
 
-## 1. Two Pieces
+## 1. Three Layers
 
 | Piece | Location | Responsibility |
 |---|---|---|
 | `WebUIChannel` | `src/agent_runtime/channels/webui.py` | Translate `AgentEvent` into JSON frames. Knows nothing about HTTP. |
-| `webui/` | `webui/` (repo root) | FastAPI app, session and board stores, serial board executor, and static-export hosting. Knows nothing about the event vocabulary. |
-| `webui/frontend/` | `webui/frontend/` | Next.js client: title bar, sidebar, transcript, composer, and task board. Knows nothing about the runtime. |
+| `sunagent_host` | `src/sunagent_host/` (this repo) | Session/turn stores, frame bus, observation, workspace, auth and HTTP routes. Knows nothing about a board. |
+| `sunagent-browser` | `sunagent-browser/src/sunagent_browser/` | Board store + serial executor, domain routes, restart action, static hosting. Knows nothing about the event vocabulary. |
+| `frontend/` | `sunagent-browser/frontend/` | Next.js client: title bar, sidebar, transcript, composer, and task board. Knows nothing about the runtime. |
 
 The split matters: the channel is reusable by any transport (SSE today,
-WebSocket or a Telegram bridge tomorrow), and the server can be rewritten
-without touching the runtime.
+WebSocket or a Telegram bridge tomorrow); the host is reusable by any UI
+technology (web, native, quoting workbench); and the domain app can be
+rewritten without touching the runtime or the host.
 
 ## 2. The Frame Vocabulary
 
@@ -73,7 +83,7 @@ A session owns two things:
 
 Both are persisted as one JSON document per session under
 `state/sessions/` — i.e. `<SUNAGENT_ROOT>/state/sessions`, override with
-`AGENT_RUNTIME_WEBUI_SESSIONS_DIR` — relative to `SUNAGENT_ROOT`
+`SUNAGENT_HOST_SESSIONS_DIR` — relative to `SUNAGENT_ROOT`
 (`~/.sunagent` by default).
 The runtime trace of each turn is written next to it, under
 `state/traces/<run_id>.jsonl`. The task board is a separate single
@@ -126,7 +136,7 @@ not endpoint settings, so the session file never contains a secret.
   that tries to change a locked harness returns `409`.
 
 At the start of every turn the two ids are resolved into an immutable
-`webui.turn_context.TurnSnapshot` (provider, harness, tools, runtime),
+`sunagent_host.turn_context.TurnSnapshot` (provider, harness, tools, runtime),
 which the turn uses for its whole lifetime.
 
 ### `model.json`
@@ -163,10 +173,16 @@ under `harnesses/archived/` never appear in the picker.
 
 ## 4. HTTP API
 
+The console exposes the host API plus its own board and restart commands.  The
+complete host contract (including auth, frames and hooks) is in
+[`host-contract.md`](host-contract.md).
+
+**Host routes** (from `sunagent_host`):
+
 | Method | Path | Purpose |
 |---|---|---|
-| `GET` | `/` | the single page app |
-| `GET` | `/api/health` | liveness probe |
+| `GET` | `/api/health` | liveness probe; the console appends `tasks` and `executor` |
+| `GET` | `/api/version` | `{contract, runtime}` |
 | `GET` | `/api/config` | default model/harness, catalogs, and enabled tools |
 | `GET` | `/api/sessions` | list sessions, newest first |
 | `POST` | `/api/sessions` | create a session (optional `model` / `harness`) |
@@ -177,14 +193,6 @@ under `harnesses/archived/` never appear in the picker.
 | `POST` | `/api/sessions/{id}/branch` | copy the conversation up to one answer into a new session |
 | `POST` | `/api/sessions/{id}/cancel` | stop the running turn |
 | `GET` | `/api/sessions/{id}/events` | SSE stream of frames |
-| `GET` | `/api/board` | the task board snapshot |
-| `POST` | `/api/board/tasks` | create a task (optional `model` / `harness`) |
-| `GET` | `/api/board/tasks/{id}` | one task with its comment and run history |
-| `PATCH` | `/api/board/tasks/{id}` | edit or move a task, or change its `model` / `harness` |
-| `DELETE` | `/api/board/tasks/{id}` | delete a task (optionally its conversation) |
-| `POST` | `/api/board/tasks/{id}/comments` | leave feedback and re-queue the task |
-| `POST` | `/api/board/tasks/{id}/session` | create or reuse the task's conversation |
-| `PATCH` | `/api/board/executor` | pause or resume serial task execution |
 | `GET` | `/api/observation/sessions` | one row per session (`range`, `origin`, `harness`, `model`, `q`, `sort`, `order`, `page`, `page_size`) |
 | `GET` | `/api/observation/sessions/{id}` | runs, tool table, compaction events and the run timeline |
 | `POST` | `/api/observation/refresh` | rebuild the in-memory run index |
@@ -193,6 +201,21 @@ under `harnesses/archived/` never appear in the picker.
 | `GET` | `/api/workspace/repos` | git repositories discovered under the workspace root (path, branch, change counts) |
 | `GET` | `/api/workspace/changes` | uncommitted changes from `git status` (`repo` selects a repository root) |
 | `GET` | `/api/workspace/diff` | one file's diff against `HEAD` (`path`, optional `old_path`, `context`, `full`); the repository is inferred from the path |
+
+**Browser domain routes** (from `sunagent-browser`):
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/` | the single page app (static export) |
+| `GET` | `/api/board` | the task board snapshot |
+| `POST` | `/api/board/tasks` | create a task (optional `model` / `harness`) |
+| `GET` | `/api/board/tasks/{id}` | one task with its comment and run history |
+| `PATCH` | `/api/board/tasks/{id}` | edit or move a task, or change its `model` / `harness` |
+| `DELETE` | `/api/board/tasks/{id}` | delete a task (optionally its conversation) |
+| `POST` | `/api/board/tasks/{id}/comments` | leave feedback and re-queue the task |
+| `POST` | `/api/board/tasks/{id}/session` | create or reuse the task's conversation |
+| `PATCH` | `/api/board/executor` | pause or resume serial task execution |
+| `POST` | `/api/system/restart` | run `./run.sh restart` |
 
 The event stream replays the recent frames of a session before switching to
 live delivery, and honours `Last-Event-ID`, so a browser that reconnects
@@ -374,48 +397,55 @@ is sent, and after a conversation is deleted.
 
 ## 6. Running It
 
+The console lives in the `sunagent-browser` checkout, not in this repository:
+
 ```bash
+cd ../sunagent-browser
+
 # build the Next.js front end (first run also installs dependencies)
-cd webui/frontend
+cd frontend
 npm install
 npm run build
-cd ../..
+cd ..
 
-# start the FastAPI host
-uv run webui --port 8000
+# start the console (host + board + front end)
+uv run sunagent-browser-console --port 8000
 ```
 
 `./run.sh start` does the frontend build for you (only when the sources
-changed) and then starts the server. Then open
+changed) and then starts the console. Then open
 <http://127.0.0.1:8000>.
 
-For front-end development, run the API on port 8000 and the Next.js dev
+For front-end development, run the console on port 8000 and the Next.js dev
 server on port 3000; the dev server proxies `/api` to FastAPI:
 
 ```bash
-uv run webui --port 8000          # API + session host
-cd webui/frontend && npm run dev  # http://127.0.0.1:3000
+uv run sunagent-browser-console --port 8000  # host + domain routes
+cd frontend && npm run dev                   # http://127.0.0.1:3000
 ```
 
-The web UI **is** the agent host: the FastAPI process holds the LLM, the
-tools, and the harness, and every message runs `run_turn` as a background
-task inside it. There is no second process to start and no separate agent
-to keep in sync — `uv run agent` (the CLI channel) is an alternative
-front end, not a prerequisite. The two share the same `.env`
-(`LLM_API_KEY`, `LLM_BASE_URL`, `MODEL_ID`) and the same
-`AGENT_RUNTIME_HARNESS`, but each keeps its own conversations.
+The console process **is** the agent host: it holds the LLM, the tools and the
+harness, and every message runs `run_turn` as a background task inside it.
+There is no second process to start and no separate agent to keep in sync —
+`uv run agent` (the CLI channel) is an alternative front end, not a
+prerequisite. The two share the same `.env` (`LLM_API_KEY`, `LLM_BASE_URL`,
+`MODEL_ID`) and the same `AGENT_RUNTIME_HARNESS`, but each keeps its own
+conversations.
+
+The generic `sunagent-host` launcher serves the host API with no front end;
+use it when testing the contract or when building another UI.
 
 ### Environment variables
 
 | Variable | Default | Effect |
 |---|---|---|
-| `AGENT_RUNTIME_WEBUI_HOST` | `127.0.0.1` | interface to bind |
-| `AGENT_RUNTIME_WEBUI_PORT` | `8000` | port to bind |
-| `AGENT_RUNTIME_WEBUI_REASONING` | `1` | set to `0` to hide thinking blocks |
-| `AGENT_RUNTIME_WEBUI_SESSIONS_DIR` | `state/sessions` | where sessions are stored |
+| `SUNAGENT_BROWSER_HOST` | `127.0.0.1` | interface to bind (legacy `AGENT_RUNTIME_WEBUI_HOST`) |
+| `SUNAGENT_BROWSER_PORT` | `8000` | port to bind (legacy `AGENT_RUNTIME_WEBUI_PORT`) |
+| `AGENT_RUNTIME_WEBUI_REASONING` | `1` | set to `0` to hide thinking blocks (runtime channel) |
+| `SUNAGENT_HOST_SESSIONS_DIR` | `state/sessions` | where sessions are stored (legacy `AGENT_RUNTIME_WEBUI_SESSIONS_DIR`) |
 | `SUNAGENT_ROOT` | `~/.sunagent` | the runtime root: `workspace/` (sandbox) + `state/` (sessions, traces, board) |
-| `AGENT_RUNTIME_WEBUI_AUTH_USER` | *(unset)* | the user name; setting it turns authentication on |
-| `AGENT_RUNTIME_WEBUI_AUTH_PASSWORD` | *(unset)* | the password that goes with the user name |
+| `SUNAGENT_HOST_AUTH_USER` | *(unset)* | the user name; setting it turns authentication on (legacy `AGENT_RUNTIME_WEBUI_AUTH_USER`) |
+| `SUNAGENT_HOST_AUTH_PASSWORD` | *(unset)* | the password that goes with the user name (legacy `AGENT_RUNTIME_WEBUI_AUTH_PASSWORD`) |
 
 ### Access control
 
@@ -426,11 +456,11 @@ HTTP basic authentication:
 
 ```bash
 # .env
-AGENT_RUNTIME_WEBUI_AUTH_USER=admin
-AGENT_RUNTIME_WEBUI_AUTH_PASSWORD=<a long random string>
+SUNAGENT_HOST_AUTH_USER=admin
+SUNAGENT_HOST_AUTH_PASSWORD=<a long random string>
 ```
 
-The user name is the switch: without `AGENT_RUNTIME_WEBUI_AUTH_USER`
+The user name is the switch: without `SUNAGENT_HOST_AUTH_USER`
 the web UI is open, whatever else is configured, and the launcher says
 so when it starts. The browser asks for the user name and the password
 once, caches them for the origin, and sends them with every later
@@ -460,7 +490,7 @@ conversation on the next start.
 
 ## 7. The Frontend
 
-`webui/frontend/` is a Next.js App Router project written in TypeScript.
+`sunagent-browser/frontend/` is a Next.js App Router project written in TypeScript.
 The route table in `lib/routes.ts` is the single source of truth for
 destinations (`/`, `/board`, `/files`, `/observation`, `/schedules`,
 `/settings`); `app/(console)/[...slug]/page.tsx` statically generates every
@@ -488,7 +518,7 @@ title bar, a sidebar with a view rail, and the selected view. Tool calls
 and thinking blocks are deliberately quiet — they are transcript
 metadata, not the main event — and expand on click.
 
-`npm run build` emits a static export to `webui/frontend/out/`. FastAPI
+`npm run build` emits a static export to `sunagent-browser/frontend/out/`. FastAPI
 mounts `/_next` from that directory, serves the generated `.html` file for
 each path (with a `404.html` fallback), and keeps `/api` and `/_next`
 ahead of the catch-all. If the export is missing, the page says how to

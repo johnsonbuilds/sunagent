@@ -1,6 +1,6 @@
 [project]
 name = "sunagent"
-version = "3.6.1"
+version = "3.6.2"
 description = "Small, composable exercises for learning agent systems"
 readme = "README.md"
 requires-python = ">=3.12"
@@ -10,13 +10,19 @@ dependencies = [
     "pyyaml>=6.0.3",
     "tree-sitter>=0.26.0",
     "tree-sitter-python>=0.25.0",
+]
+
+[project.optional-dependencies]
+# ``pip install sunagent`` is the engine alone; the HTTP binding of the host
+# needs FastAPI and uvicorn.  The rest of ``sunagent_host`` is pure Python.
+host = [
     "fastapi>=0.115.0",
     "uvicorn>=0.30.0",
 ]
 
 [project.scripts]
 agent = "agent_runtime.cli:main"
-webui = "webui.__main__:main"
+sunagent-host = "sunagent_host.__main__:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -25,18 +31,8 @@ build-backend = "hatchling.build"
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 
-[tool.hatch.build]
-exclude = [
-  # The Next.js sources and build output are not runtime code: a wheel ships
-  # neither, so a local build and a git-tag build produce the same wheel.
-  # Point an installed deployment at its own build with
-  # AGENT_RUNTIME_WEBUI_FRONTEND_DIR.
-  "webui/frontend",
-  "**/__pycache__",
-]
-
 [tool.hatch.build.targets.wheel]
-packages = ["src/agent_runtime", "webui"]
+packages = ["src/agent_runtime", "src/sunagent_host"]
 
 # The manifests live at the repository root (they are meant to be edited and
 # compared), so a wheel has to carry a copy inside the package for
@@ -48,4 +44,8 @@ packages = ["src/agent_runtime", "webui"]
 dev = [
     "pytest>=9.1.1",
     "pytest-asyncio>=1.4.0",
+    # The host test suite imports the HTTP binding; a user only gets it with
+    # ``sunagent[host]``.
+    "fastapi>=0.115.0",
+    "uvicorn>=0.30.0",
 ]

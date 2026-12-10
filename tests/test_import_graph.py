@@ -123,6 +123,28 @@ class ImportGraphTests(unittest.TestCase):
             "assert RunEvent.__name__ == 'RunEvent'\n"
         )
 
+    def test_importing_the_runtime_does_not_load_the_host(self) -> None:
+        self.assert_imports(
+            "import sys\n"
+            "import agent_runtime\n"
+            "assert 'sunagent_host' not in sys.modules\n"
+        )
+
+    def test_the_runtime_source_does_not_mention_the_host(self) -> None:
+        offenders = [
+            str(path.relative_to(SRC))
+            for path in (SRC / "agent_runtime").rglob("*.py")
+            if "sunagent_host" in path.read_text(encoding="utf-8")
+        ]
+        self.assertEqual(offenders, [])
+
+    def test_the_host_may_import_the_runtime(self) -> None:
+        self.assert_imports(
+            "import sunagent_host\n"
+            "import agent_runtime\n"
+            "assert sunagent_host.CONTRACT_VERSION == 1\n"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

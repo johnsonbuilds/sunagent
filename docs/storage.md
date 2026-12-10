@@ -113,7 +113,7 @@ to `$SUNAGENT_ROOT/state/` and `<old home>/memory` to
 | Variable | Default | Effect |
 |---|---|---|
 | `SUNAGENT_ROOT` | `~/.sunagent` | the runtime root: `workspace/` + `state/` |
-| `AGENT_RUNTIME_WEBUI_SESSIONS_DIR` | `<root>/state/sessions` | overrides just the conversation directory |
+| `SUNAGENT_HOST_SESSIONS_DIR` | `<root>/state/sessions` | overrides just the conversation directory (legacy `AGENT_RUNTIME_WEBUI_SESSIONS_DIR`) |
 | `AGENT_RUNTIME_MEMORY` | on | set `0` to skip the persistent-memory block (`<root>/workspace/memory`) |
 | `AGENT_RUNTIME_ALLOW_EXTERNAL_READS` | on | set `0` to confine reads to the sandbox as well |
 | `AGENT_RUNTIME_SKILLS_DIR` | `skills/` | where `SKILL.md` bundles are *read* from |

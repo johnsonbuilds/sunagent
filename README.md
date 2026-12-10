@@ -18,8 +18,8 @@ support dynamically loading skills from an external skills market.
 - Context strategies (`full_history`, `compact_observations`, `llm_summary`, `turn_fold`) with output spilling
 - Per-category LLM retries, tool-error feedback, and a context-window hard gate
 - Two event streams: internal `RunTrace` JSONL and user-facing `EventEmitter`
-- Run-level metrics index plus a session-level observation page (tools, timing, tokens, cache, compaction)
-- CLI and browser UI over the same runtime
+- Run-level metrics index plus a generic host for observation, sessions and turns
+- CLI and domain UIs (web or native) over the same runtime
 
 ## Design Principles
 
@@ -32,7 +32,7 @@ Three constraints shape the code more than any feature:
 ## Architecture
 
 ```text
-CLI · Web UI
+CLI · domain apps (web / native)
         │  AgentEvent / frames
 Channels (CLIRenderer · WebUIChannel)
         │  run_turn(...)
@@ -42,6 +42,11 @@ HarnessSpec · LLM provider · Tool registry · Execution
         │
 RunTrace JSONL · state/metrics/runs.jsonl · workspace/
 ```
+
+The reused layer above the engine is `sunagent_host`: sessions, turns, the
+frame bus, observation and workspace inspection.  It is generic and HTTP is
+only one binding.  A domain app depends on `sunagent[host]`, adds its own
+routes and UI, and keeps `agent_runtime` untouched.
 
 `RunTrace` is the compact internal stream for debugging and analysis. `EventEmitter` is the channel-facing stream that carries live text, tool cards, and thinking blocks. Channels know nothing about the loop; the loop knows nothing about HTTP or terminals.
 
@@ -84,28 +89,38 @@ installed in `site-packages`. Writes never leave the root: `write_file`,
 boundary — for a read-only or exposed deployment set
 `AGENT_RUNTIME_ALLOW_EXTERNAL_READS=0` to restore strict isolation.
 
-### Web UI
+### Host and domain apps
+
+The repository ships the engine and the generic host, not a product UI.  The
+host has no front end and serves the session/turn/observation/workspace API:
 
 ```bash
-# one-time / after front-end changes
-cd webui/frontend && npm install && npm run build && cd ../..
-
-# start the FastAPI host
-uv run webui --port 8000
+pip install 'sunagent[host]'
+uv run sunagent-host --port 8000
 ```
 
-Open <http://127.0.0.1:8000>. The UI is a Next.js app (`webui/frontend/`)
-exported to static files and served by FastAPI. `./run.sh start` builds
-the front end automatically when its sources changed, then starts the
-server. Sessions and traces live under `~/.sunagent/state/`. The UI can run shell
-commands, so set credentials before exposing it:
+The browser console is a domain app in the separate
+[`sunagent-browser`](../sunagent-browser) checkout: it composes the host with
+its board, its routes and its Next.js front end, and starts with
+`./run.sh start` there.  [`sunagent-plugin-template`](../sunagent-plugin-template)
+is the copy-paste scaffold for the next domain app.  Host is a dependency, not
+a fork: domain apps never copy `sessions.py` or `turns.py`.
+
+Sessions and traces live under `~/.sunagent/state/`.  A host or domain app can
+run shell commands, so set credentials before exposing the port:
 
 ```dotenv
-AGENT_RUNTIME_WEBUI_AUTH_USER=admin
-AGENT_RUNTIME_WEBUI_AUTH_PASSWORD=<long random string>
+SUNAGENT_HOST_AUTH_USER=admin
+SUNAGENT_HOST_AUTH_PASSWORD=<long random string>
 ```
 
-Basic auth is not encryption — keep it on localhost, use an SSH tunnel, or terminate TLS in a reverse proxy. `run.sh` wraps local development (`start`, `status`, `logs`, `restart`, `stop`).
+The legacy `AGENT_RUNTIME_WEBUI_AUTH_*` names still work.  Basic auth is not
+encryption — keep it on localhost, use an SSH tunnel, or terminate TLS in a
+reverse proxy.  A native app can use
+`sunagent-host --token <token>` (Bearer) and `--cors-origin <origin>`.
+
+See [`docs/host-contract.md`](docs/host-contract.md) for the API, frame and
+session-record contract.
 
 ## Project Layout
 
@@ -116,10 +131,10 @@ Basic auth is not encryption — keep it on localhost, use an SSH tunnel, or ter
 | `src/agent_runtime/harness/` | Genome schema, YAML loader, lineage CLI |
 | `src/agent_runtime/execution/` | Local executors, workspaces, command guard |
 | `src/agent_runtime/` | Events, tracing, run metrics/config, memory, skills, storage, channels |
-| `webui/` | FastAPI server, session store, static-export hosting |
-| `webui/frontend/` | Next.js front end (title bar, sidebar, transcript, composer) |
+| `src/sunagent_host/` | Generic host: sessions, turns, frame bus, observation, workspace, HTTP binding |
+| `src/sunagent_host/inspect/` | Optional workspace/file/git inspectors |
 | `harnesses/` | Versioned agent manifests |
-| `docs/` | Subsystem design and usage guides |
+| `docs/` | Subsystem design and usage guides; start with `host-contract.md` |
 
 ## Harnesses
 
@@ -236,7 +251,7 @@ The model can read `state/` but never write it, so traces and audit logs stay ev
 | `AGENT_RUNTIME_COMMAND_GUARD` | `blocklist` | `off`, `blocklist`, or `allowlist` |
 | `AGENT_RUNTIME_ALLOW_EXTERNAL_READS` | `1` | set `0` to keep file-tool reads inside the workspace |
 | `AGENT_RUNTIME_MEMORY` | on | set `0` to disable persistent memory (`workspace/memory/`) |
-| `AGENT_RUNTIME_WEBUI_HOST` / `PORT` | `127.0.0.1` / `8000` | Web UI bind address |
+| `SUNAGENT_HOST_BIND` / `SUNAGENT_HOST_PORT` | `127.0.0.1` / `8000` | generic host bind address |
 
 See [`.env.example`](.env.example) for the common knobs. Keep real keys out of Git.
 
@@ -279,7 +294,7 @@ answer = await run_turn("What's the weather in Singapore?", llm, tools, trace=tr
 ```bash
 uv run pytest -q
 uv run pytest tests/agent -q     # one area while iterating
-uv run pytest tests/webui -q     # observation store, API, index budgets
+uv run pytest tests/host -q      # host core, HTTP binding, contract
 ```
 
 ## Contributing

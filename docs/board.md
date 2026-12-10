@@ -1,5 +1,11 @@
-# SunAgent WebUI 任务看板 — 完整方案
+# SunAgent Web 任务看板 — 完整方案
 
+> **归属更新**：看板是领域 App（`sunagent-browser`）的产品功能，不再是
+> runtime / host 的一部分。本文保留设计过程；代码路径已迁到
+> `sunagent-browser/src/sunagent_browser/`，HTTP 路由在
+> `sunagent-browser/src/sunagent_browser/console/routers.py`，测试在
+> `sunagent-browser/tests/test_board.py`。host 只提供通用的会话/回合 API。
+>
 > **实现更新（串行自动执行）**：看板已增加服务端串行 executor。
 > 任务 description 为必填，进入 `todo` 即排队；worker 按
 > `urgent > high > normal > low` 取任务，改成 `doing`，把 description
@@ -210,12 +216,12 @@ def board_path() -> Path:
 | 文件 | 动作 | 内容 |
 |---|---|---|
 | `src/agent_runtime/storage.py` | 修改 | 增加 `board_path()` |
-| `webui/board.py` | 新增 | `BoardTask`、`BoardStore`、校验、排序、持久化 |
-| `webui/server.py` | 修改 | 请求模型、`/api/board` 路由、会话删除联动 |
-| `tests/webui/test_board.py` | 新增 | Store 与 API 测试 |
+| `sunagent-browser/src/sunagent_browser/board.py` | 新增 | `BoardTask`、`BoardStore`、校验、排序、持久化 |
+| `sunagent-browser/src/sunagent_browser/console/routers.py` | 修改 | 请求模型、`/api/board` 路由、会话删除联动 |
+| `sunagent-browser/tests/test_board.py` | 新增 | Store 与 API 测试 |
 | `docs/webui.md` | 修改 | 增加看板章节 |
 
-`webui/sessions.py` **不需要改**，看板是独立模块。
+`sunagent_host/sessions.py` **不需要改**，看板是独立模块。
 
 ### 5.2 BoardStore 职责
 
@@ -743,7 +749,7 @@ runner = AgentRunner()
 
 ## 9. 测试与验收
 
-### 9.1 后端测试 `tests/webui/test_board.py`
+### 9.1 后端测试 `sunagent-browser/tests/test_board.py`
 
 - 创建任务并持久化，重新加载后还在
 - 更新标题/描述/状态/优先级/标签
@@ -755,7 +761,7 @@ runner = AgentRunner()
 - `unlink_session` 清理链接
 - `reconcile` 清理不存在的 session
 - 写盘失败时内存不脏（可用 mock 模拟）
-- 可选：`TestClient` API 测试（`tests/webui/test_auth.py` 已有 TestClient 用法）
+- 可选：`TestClient` API 测试（`sunagent-browser/tests/test_board.py` 已有 TestClient 用法）
 
 ### 9.2 前端验证
 
@@ -789,13 +795,13 @@ runner = AgentRunner()
 ### 阶段 1：后端基础
 
 - `storage.board_path()`
-- `webui/board.py`：数据模型、校验、排序、原子读写
-- `tests/webui/test_board.py`
+- `sunagent-browser/src/sunagent_browser/board.py`：数据模型、校验、排序、原子读写
+- `sunagent-browser/tests/test_board.py`
 - 先不接 HTTP，保证 Store 行为正确
 
 ### 阶段 2：HTTP API
 
-- `webui/server.py`：请求模型、5 个路由
+- `sunagent-browser/src/sunagent_browser/console/routers.py`：请求模型、5 个路由
 - 会话删除联动、启动 reconcile
 - API 测试
 

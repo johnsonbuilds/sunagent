@@ -1,5 +1,8 @@
-# SunAgent WebUI 前端架构 — 路由、状态与迁移方案
+# SunAgent Web 前端架构 — 路由、状态与迁移方案
 
+> 该前端现在属于领域 App `sunagent-browser`（`sunagent-browser/frontend/`），
+> 不随 runtime/host 发布。host 只提供 API，静态托管由领域 App 负责。
+>
 > 状态：设计稿，待评审后实施。
 > 目标不是“把 SPA 改成多页面”，而是让 URL、状态和页面边界清晰，
 > 新增文件视图、可观测性、定时任务等页面时不需要继续往一个组件里堆状态。
@@ -23,7 +26,7 @@
 
 ## 3. 当前问题
 
-`webui/frontend/app/page.tsx` 是唯一路由，也是组合根：
+`sunagent-browser/frontend/app/page.tsx` 是唯一路由，也是组合根：
 
 - `view` / `activePanel` 是内存状态，没有 URL、深链和前进后退。
 - 会话列表、聊天记录、SSE、看板快照、弹窗、重启轮询、主题全部在同一个
@@ -62,7 +65,7 @@ Next App Router（catch-all + generateStaticParams）
 ## 5. 目录结构
 
 ```
-webui/frontend/
+sunagent-browser/frontend/
   app/
     layout.tsx                 # html / i18n / theme（保持现状）
     (console)/

@@ -26,9 +26,13 @@ Tool error messages state only verified facts, never guess intent.
 
 ## 3. Channels
 
-- The **Web UI** (`webui/`) is the primary, actively maintained channel:
-  product features, session persistence, and UX work land there first.
+- The **generic host** (`src/sunagent_host/`) is the shared base for every
+  domain app: sessions, turns, frame bus, observation and workspace. Keep it
+  product-agnostic; a board or workbench belongs to a domain app.
+- The **browser console** lives in the `sunagent-browser` checkout and is the
+  primary actively maintained UI. Product features and UX work land there
+  first; they depend on `sunagent[host]`, never on a copy of the host.
 - The **CLI** (`agent_runtime/cli.py`, installed as `agent`, and its terminal
   renderer) is a debugging and benchmark convenience, not a maintenance
   priority. Keep it working, but do not add features there first and do not
-  block Web UI work on CLI parity.
+  block console work on CLI parity.

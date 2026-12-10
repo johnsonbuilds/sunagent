@@ -64,18 +64,22 @@ class WheelContentsTests(unittest.TestCase):
     def test_the_cli_module_is_packaged(self) -> None:
         self.assertIn("agent_runtime/cli.py", _names())
 
-    def test_the_webui_package_is_packaged(self) -> None:
-        self.assertIn("webui/server.py", _names())
+    def test_the_host_package_is_packaged(self) -> None:
+        names = _names()
+        self.assertIn("sunagent_host/contract.py", names)
+        self.assertIn("sunagent_host/http/app.py", names)
 
-    def test_the_frontend_sources_are_not_packaged(self) -> None:
-        # A wheel ships no Next.js sources and no build output, so a local
-        # build and a git-tag build produce the same wheel.
+    def test_the_product_webui_is_not_packaged(self) -> None:
+        # The generic host ships here; the console, board and front end live
+        # in the domain app (``sunagent-browser``).
         self.assertFalse([name for name in _names()
-                          if name.startswith("webui/frontend/")])
+                          if name.startswith("webui/")])
 
-    def test_the_agent_entry_point_targets_the_package(self) -> None:
-        self.assertIn("agent = agent_runtime.cli:main",
-                      _read(".dist-info/entry_points.txt"))
+    def test_the_entry_points_target_the_packages(self) -> None:
+        entry_points = _read(".dist-info/entry_points.txt")
+        self.assertIn("agent = agent_runtime.cli:main", entry_points)
+        self.assertIn("sunagent-host = sunagent_host.__main__:main",
+                      entry_points)
 
     def test_no_private_plugin_is_a_dependency(self) -> None:
         # The public package must not name a private plugin, not even as an
