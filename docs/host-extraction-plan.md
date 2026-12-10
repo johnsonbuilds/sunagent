@@ -261,7 +261,7 @@ agent_runtime  ──✗ 不 import──▶  sunagent_host
 
 | 当前文件 | 去向 | 说明 |
 |---|---|---|
-| `webui/board.py` | 领域 App（或参考 `sunagent-console`） | 看板存储 |
+| `webui/board.py` | 领域 App（`sunagent-browser`） | 看板存储 |
 | `webui/board_model.py` | 领域 App | 看板模型 |
 | `webui/executor.py` | 领域 App | 串行任务执行器 |
 | `webui/frontend/` | 领域 App | Next.js 前端 |
@@ -518,7 +518,7 @@ sunagent-plugin-template/
 
 ## 9. 迁移阶段
 
-每一步都可独立发布、独立验证。
+每一步都可独立发布、独立验证。Phase 4（quoting）暂不执行，当前迁移到 Phase 3 + Phase 5 为止。
 
 ### Phase 0：冻结契约（不改行为）
 
@@ -540,10 +540,10 @@ sunagent-plugin-template/
 
 ### Phase 2：移出 board/executor/frontend，并删除 `webui/`
 
-- 新建 `sunagent-console`（或直接迁入 `sunagent-browser`）。
+- 直接迁入 `sunagent-browser`。
 - 迁入 `board.py`、`board_model.py`、`executor.py`、`frontend/`、`run.sh`、`model.json.example`。
 - 领域 App 的 `app.py` 组合 host + board + 前端；下游 `run.sh` 切到自己的 `app.py`。
-- **直接删除 `webui/`**（合并原 Phase 5 的清理）：`sunagent` 是上游，不能反向依赖 `sunagent_console`；`webui/` 若 re-export `sunagent_console`，只装 `sunagent` 的环境执行 `uv run webui` 会 ImportError。
+- **直接删除 `webui/`**（合并原 Phase 5 的清理）：`sunagent` 是上游，不能反向依赖下游领域 App（`sunagent-browser`）；`webui/` 若 re-export 下游代码，只装 `sunagent` 的环境执行 `uv run webui` 会 ImportError。
 - 同步更新 `pyproject.toml`（§7.1）：`packages` 去掉 `webui`，`[project.scripts]` 去掉 `webui`；更新 `tests/test_packaging.py`。
 - 验证：`sunagent-browser` 能启动；`uv run sunagent-host` 能启动；全量测试通过；`uv run webui` 不再存在（下游用自己的入口）。
 
@@ -553,9 +553,10 @@ sunagent-plugin-template/
 - 把 `sunagent-browser` 按模板形状重构。
 - 验证：browser agent 用自己的 `run.sh` 启动，host 作为依赖。
 
-### Phase 4：第二个领域 App（quoting）
+### Phase 4：第二个领域 App（quoting）—— 暂不执行
 
-- 用 PCB 报价 agent 验证 host 契约和模板。
+- 本阶段不在当前迁移范围内；等真正开始做 quoting agent 时再启动。
+- 届时用 PCB 报价 agent 验证 host 契约和模板。
 - 验证：报价工作台独立工作（文档入库、RAG 检索、询价 → 报价 → 审批 → 回复），不改 runtime/host。
 
 ### Phase 5：文档与下游收尾
@@ -636,13 +637,13 @@ cd ../sunagent-browser && ./run.sh start
 | 11 | `/api/health` | host 只返回 `{ok, sessions}`；领域 App 用 `health_contributor` 追加 | 避免 host 感知看板 |
 | 12 | `AgentRunner` | 随 `TurnService` 迁入 `sunagent_host/runner.py` | `/api/config` 与校验共用 |
 | 13 | 鉴权 | 策略对象（None/Basic/Bearer）+ `cors_origins` | 浏览器与 native 需求不同 |
-| 14 | 迁移期 | Phase 1 起 `webui/` 变薄包装，Phase 2 迁出 board/frontend 时直接删除 `webui/` 并移出 `packages` | 避免双份代码；`sunagent` 不能反向依赖 `sunagent_console` |
+| 14 | 迁移期 | Phase 1 起 `webui/` 变薄包装，Phase 2 迁出 board/frontend 时直接删除 `webui/` 并移出 `packages` | 避免双份代码；`sunagent` 不能反向依赖下游领域 App |
 
 ## 13. 待确认
 
 1. **native 技术**：Tauri（Rust + webview，可复用前端）/ Electron / PySide-Qt（不复用前端）？
 2. **第一个领域 App**：browser desktop 还是 quoting（PCB 报价）？建议先 `sunagent-browser`（已成型，`run.sh` 已接 `uv run webui`，验证 Phase 2/3 成本最低），再做 quoting（Web 工作台）。
 3. **native 传输**：localhost HTTP+SSE，还是 Unix socket / stdio JSON-RPC？
-4. **Phase 2 删除 `webui/` 后，是否永久保留 `uv run webui` 兼容入口**（由下游 `sunagent-console` 提供，而不是 `sunagent` 反向依赖）？
-5. **board 的最终归属**：只属于参考 `sunagent-console`，还是做成可复用的 feature 包？
+4. **Phase 2 删除 `webui/` 后，是否永久保留 `uv run webui` 兼容入口**（由下游领域 App（如 `sunagent-browser`）提供，而不是 `sunagent` 反向依赖）？
+5. **board 的最终归属**：只属于 `sunagent-browser`，还是做成可复用的 feature 包？
 6. **前端是否拆 `ui-core`**：等第二个 Web UI 出现再拆，还是现在就拆？
