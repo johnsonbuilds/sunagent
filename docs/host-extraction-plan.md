@@ -88,7 +88,7 @@ Agent Runtime（不变）   src/agent_runtime/  loop · context · tools · exec
 | 通用 host 核心 | `sessions.py`、`orchestrator.py`、`turn_context.py`、`auth.py`、`observation.py`、`trace_spans.py` | `sunagent_host` |
 | 通用但可选的检查器 | `workspace.py`、`file_browser.py`、`git_inspector.py` | `sunagent_host/inspect/` |
 | 产品工作流 | `board.py`、`board_model.py`、`executor.py` | 领域 agent / 参考 console |
-| 参考产品 UI | `frontend/`、`run.sh`、`model.json` | 领域 agent |
+| 参考产品 UI | `frontend/`、`run.sh`、`model.json.example` | 领域 agent |
 
 ## 3. 目标架构
 
@@ -112,6 +112,7 @@ sunagent/
       __init__.py
       contract.py               # frame 词汇 + session 记录 + CONTRACT_VERSION
       sessions.py               # Session, SessionStore, FrameBus
+      runner.py                 # AgentRunner, OrchestrationError
       turns.py                  # TurnService, TurnOutcome
       turn_context.py           # TurnSnapshot, resolve_turn
       observation.py            # ObservationStore
@@ -121,8 +122,8 @@ sunagent/
         file_browser.py
         git_inspector.py
       http/                     # FastAPI binding（需要 [host] extra）
-        app.py                  # create_app(turns, routers=..., lifespan=...)
-        auth.py
+        app.py                  # create_app(turns, routers=..., lifespan=..., auth=..., cors_origins=...)
+        auth.py                 # BasicAuth / BearerToken / None
         api/
           sessions.py
           observation.py
@@ -156,14 +157,14 @@ agent_runtime  ──✗ 不 import──▶  sunagent_host
 
 | Method | Path | 归属 | 说明 |
 |---|---|---|---|
-| `GET` | `/api/version` | host | `{contract: 1, runtime: "3.6.2"}` |
-| `GET` | `/api/health` | host | 存活探针 |
+| `GET` | `/api/version` | host | `{contract: 1, runtime: "3.6.1"}`（示例；实际以 `pyproject.toml` 为准） |
+| `GET` | `/api/health` | host | `{ok, sessions}`；看板状态走 `/api/board`，不在此返回 `tasks`/`executor` |
 | `GET` | `/api/config` | host | 默认 model/harness、catalog、enabled tools |
 | `GET` | `/api/sessions` | host | 会话列表 |
 | `POST` | `/api/sessions` | host | 创建会话 |
 | `GET` | `/api/sessions/{id}` | host | 会话详情 |
 | `PATCH` | `/api/sessions/{id}` | host | 改名 / 换 model / pin |
-| `DELETE` | `/api/sessions/{id}` | host | 删除会话 |
+| `DELETE` | `/api/sessions/{id}` | host | 删除会话；触发 `on_session_deleting` / `on_session_deleted` 钩子 |
 | `POST` | `/api/sessions/{id}/messages` | host | 发消息，启动 turn |
 | `POST` | `/api/sessions/{id}/cancel` | host | 取消 turn |
 | `POST` | `/api/sessions/{id}/branch` | host | 从某条回答分叉 |
@@ -221,6 +222,8 @@ agent_runtime  ──✗ 不 import──▶  sunagent_host
 
 这是 host 的持久化契约。领域 App 不需要理解 `Conversation` 内部结构。
 
+`origin` 表示「启动该会话回合的 surface / 领域 App」，不是 transport。当前 `agent_runtime.run_records.ORIGINS` 只有 `("cli", "webui", "diagnosis", "improvement")`；多领域 App 并存时，Phase 0 需要扩展它（如加入 `browser`、`quoting`），并由领域 App 的 composition root 通过 `SessionStore(default_origin=...)` 设置默认值。观测页按 `origin` 筛选，因此每个领域 App 能只看自己的 run。
+
 ### 4.4 版本
 
 - `sunagent_host/contract.py` 定义 `CONTRACT_VERSION = 1`。
@@ -242,7 +245,7 @@ agent_runtime  ──✗ 不 import──▶  sunagent_host
 | `webui/workspace.py` | `sunagent_host/inspect/workspace.py` | 通用但可选 |
 | `webui/file_browser.py` | `sunagent_host/inspect/file_browser.py` | 同上 |
 | `webui/git_inspector.py` | `sunagent_host/inspect/git_inspector.py` | 同上 |
-| `webui/orchestrator.py` | 拆成 `sunagent_host/turns.py` + 领域 App 的 `board_service.py` | 见 §6.1 |
+| `webui/orchestrator.py` | 拆成 `sunagent_host/runner.py`（`AgentRunner`、`OrchestrationError`）+ `sunagent_host/turns.py`（`TurnService`、`TurnOutcome`）+ 领域 App 的 `board_service.py` | 见 §6.1 |
 | `webui/server.py` | 拆成 `sunagent_host/http/app.py` + `sunagent_host/http/api/*` | 见 §6.2 |
 | `webui/__main__.py` | `sunagent_host/__main__.py` | 通用 launcher |
 | `webui/__init__.py` | `sunagent_host/__init__.py` | 包初始化 |
@@ -256,7 +259,7 @@ agent_runtime  ──✗ 不 import──▶  sunagent_host
 | `webui/executor.py` | 领域 App | 串行任务执行器 |
 | `webui/frontend/` | 领域 App | Next.js 前端 |
 | `run.sh` | 领域 App | 启动脚本 |
-| `model.json` | 领域 App | 模型目录 |
+| `model.json.example` | 领域 App | 模型目录模板（`model.json` 是本地运行时配置，不提交） |
 | `webui/server.py` 的静态托管 | 领域 App | 前端托管 |
 
 ### 5.3 留在 runtime
@@ -297,11 +300,25 @@ agent_runtime  ──✗ 不 import──▶  sunagent_host
 | `tests/webui/test_executor.py` | 领域 App |
 | `tests/channels/test_webui.py` | 留在 runtime |
 
+其中 `test_branch.py`、`test_env_isolation.py`、`test_observation.py`、`test_plugin_harness.py`、`test_sessions.py`、`test_workspace.py` 目前都 import `webui.board.BoardStore` 来构造 `server.create_app(store, board)`。Phase 1 迁移时不只是改 import 路径，还要把这些夹具改成 `host_create_app(turns, ...)`（不带 board），并在领域 App 侧补一条带 `BoardService` 的端到端测试。
+
 ## 6. 关键重构
 
 ### 6.1 `WebUIService` → `TurnService` + `BoardService`
 
 当前 `WebUIService` 同时持有 `sessions`、`board`、`executor`，是 host 与产品耦合的根源。拆成两个类：
+
+**`sunagent_host/runner.py`**
+
+```python
+class AgentRunner:
+    """默认 model/harness/catalog/plugins；/api/config 与校验都读它。"""
+    ...
+
+class OrchestrationError(Exception):
+    """回合无法启动；status 是预期的 HTTP 码。"""
+    ...
+```
 
 **`sunagent_host/turns.py`**
 
@@ -316,13 +333,18 @@ class TurnService:
     async def run_turn(self, session, message, *, run_id=None,
                        task_id=None, run_index=None) -> TurnOutcome: ...
     async def cancel_session_turn(self, session) -> None: ...
-    def on_turn_finished(self, callback) -> None: ...   # 领域 App 注册 executor.wake
+    def on_turn_finished(self, callback) -> None: ...      # 领域 App 注册 executor.wake
+    def on_session_deleting(self, callback) -> None: ...   # 领域 App 注册 executor.cancel_session
+    def on_session_deleted(self, callback) -> None: ...    # 领域 App 注册 board.unlink_session
     def shutdown(self) -> None: ...
 ```
 
+- `AgentRunner`、`OrchestrationError` 从 `webui/orchestrator.py` 移到 `sunagent_host/runner.py`；`TurnService` 持有 `self.runner`，`/api/config` 和 model/harness 校验都通过它。
 - `TurnOutcome` 从 `webui/executor.py` 移到 `sunagent_host/turns.py`。
 - `RunRequest` 留在领域 App（它是看板概念）。
 - `start_chat_turn` 不再直接调用 `self.executor.wake()`；改为在 turn 结束时触发 `on_turn_finished` 回调。
+- `DELETE /api/sessions/{id}` 不再直接调用 `executor.cancel_session` / `board.unlink_session`；改为在删除前触发 `on_session_deleting`、删除后触发 `on_session_deleted`。
+- `SessionStore` 增加 `default_origin` 参数（默认 `"webui"`），领域 App 用它设置自己的 `origin`。
 
 **领域 App 的 `board_service.py`**
 
@@ -341,6 +363,7 @@ class BoardService:
 - `run_board_task` 调用 `turns.run_turn(session, message, run_id=..., task_id=..., run_index=...)`。
 - `_recover`（`board.reconcile` / `board.recover_interrupted`）移到 `BoardService`。
 - `start_executor` / `stop_executor` 移到 `BoardService`。
+- `BoardService` 提供 `cancel_session(session_id)` / `unlink_session(session_id)`，由领域 App 注册到 `TurnService` 的删除钩子。
 
 ### 6.2 `server.py` → `http/app.py` + `api/*`
 
@@ -348,29 +371,40 @@ class BoardService:
 
 ```
 sunagent_host/http/app.py          create_app(turns, *, routers=(), lifespan=None,
-                                              frontend_root=None, auth=True)
+                                              auth=None, cors_origins=(),
+                                              health_contributor=None)
 sunagent_host/http/api/sessions.py APIRouter：/api/sessions*
 sunagent_host/http/api/observation.py APIRouter：/api/observation*
 sunagent_host/http/api/workspace.py   APIRouter：/api/workspace*
 sunagent_host/http/api/system.py      APIRouter：/api/version, /api/health, /api/config
 ```
 
+- `auth` 是策略对象，不是布尔：`None`（无鉴权）、`BasicAuth(...)`、`BearerToken(...)`。Basic 适合浏览器；Bearer 适合 native sidecar / 非浏览器壳。`BasicAuth.from_env()` 是现有 `credentials_from_env()` 的薄包装。
+- `cors_origins` 预留给 Tauri/Electron（`tauri://localhost`、本地开发端口）等独立 origin。
+- `health_contributor` 让领域 App 往 `/api/health` 追加字段；host 自身只返回 `{ok, sessions}`，不返回 `tasks`/`executor`。前端 `useRestart.ts` 只看 HTTP 200，字段变化不影响它。
+- `/api/config` 与 model/harness 校验读 `turns.runner`，不额外传 `runner`。
+
 领域 App 的 `app.py`：
 
 ```python
 def create_app(...):
-    sessions = SessionStore(); sessions.load()
+    sessions = SessionStore(default_origin="browser"); sessions.load()
     turns = TurnService(sessions, ...)
     board = BoardStore(); board.load()
     board_service = BoardService(board, sessions, turns, ...)
     turns.on_turn_finished(board_service.executor.wake)
+    turns.on_session_deleting(board_service.cancel_session)
+    turns.on_session_deleted(board_service.unlink_session)
 
     app = host_create_app(
         turns,
         routers=[board_router, restart_router],
         lifespan=console_lifespan(board_service, turns),
-        frontend_root=FRONTEND_ROOT,
+        auth=BasicAuth.from_env(),
+        health_contributor=lambda: {"tasks": len(board.list_all()),
+                                    "executor": board_service.executor.status()},
     )
+    mount_frontend(app, FRONTEND_ROOT)
     return app
 ```
 
@@ -383,12 +417,13 @@ def create_app(...):
 - host 的 `create_app` 安装信号处理，调用 `turns.shutdown()` 和注册的 `shutdown_callbacks`。
 - 领域 App 在 lifespan 里注册 `board_service.executor.request_stop`。
 - 顺序：先停 board executor（取消当前任务、把 `doing` 放回 `todo`），再 `turns.shutdown()`（取消运行中的 turn、关闭 session bus）。
+- 会话删除：`DELETE /api/sessions/{id}` 先触发 `on_session_deleting`（领域 App 取消关联任务），再删除会话，最后触发 `on_session_deleted`（领域 App 解绑 `session_id`）。host 不直接 import `BoardExecutor` / `BoardStore`。
 
 ### 6.4 静态前端托管
 
 - `FRONTEND_ROOT`、`_BUILD_HINT`、`/_next` mount、catch-all 从 `server.py` 移到领域 App。
 - host 不假设自己托管前端；原生桌面 App 不需要静态托管。
-- 领域 App 的 `app.py` 负责 `mount_frontend(app, root)`。
+- 领域 App 的 `app.py` 在 `host_create_app(...)` 之后调用 `mount_frontend(app, root)`；`create_app` 不再接收 `frontend_root`。
 
 ## 7. 打包与依赖
 
@@ -406,7 +441,7 @@ sunagent-host = "sunagent_host.__main__:main"
 packages = ["src/agent_runtime", "src/sunagent_host"]
 ```
 
-删除：
+删除（Phase 5 执行；Phase 1–4 保留 `webui` shim）：
 
 - `packages` 里的 `webui`
 - `[project.scripts]` 里的 `webui`
@@ -426,7 +461,8 @@ packages = ["src/agent_runtime", "src/sunagent_host"]
 ### 7.3 入口脚本
 
 - `agent`：不变。
-- `sunagent-host`：通用 launcher，支持 `--port 0`（打印实际端口）、`--no-frontend`、`--token`。
+- `sunagent-host`：通用 launcher，支持 `--port 0`（打印实际端口）、`--token <token>`（Bearer 鉴权）、`--cors-origin <origin>`（可重复）。host 不托管前端，因此没有 `--no-frontend`。
+- `--token` 对应 `sunagent_host/http/auth.py` 的 `BearerToken` 中间件：校验 `Authorization: Bearer <token>`，失败返回 401；token 只从 CLI/环境读取，不落盘。
 - 领域 App 提供自己的 `run.sh` / 入口，调用自己的 `app.py`。
 
 ## 8. 领域 agent 模板
@@ -487,19 +523,19 @@ sunagent-plugin-template/
 
 ### Phase 1：抽出 `src/sunagent_host/`（host 核心）
 
-- 新建 `src/sunagent_host/`，迁入 `sessions.py`、`turn_context.py`、`observation.py`、`trace_spans.py`、`inspect/*`、`http/auth.py`。
-- 拆 `orchestrator.py` 为 `turns.py`（host）+ `board_service.py`（领域 App）。
+- 新建 `src/sunagent_host/`，迁入 `sessions.py`、`runner.py`、`turns.py`、`turn_context.py`、`observation.py`、`trace_spans.py`、`inspect/*`、`http/auth.py`。
+- 拆 `orchestrator.py` 为 `runner.py` + `turns.py`（host）+ `board_service.py`（领域 App）。
 - 拆 `server.py` 为 `http/app.py` + `http/api/*`。
-- 更新 `tests/webui` 的 import 路径，按 §5.5 迁移。
-- 验证：`tests/host` 全绿；`tests/webui` 的 board/executor 测试随领域 App 迁移。
+- **立即把 `webui/` 改为薄包装**：`webui/sessions.py`、`webui/orchestrator.py`、`webui/server.py` 只 re-export `sunagent_host` 的公开符号，删除重复实现；`webui/board.py` / `executor.py` 暂时留在 `webui/`，由 `board_service.py` 使用。这样 Phase 1–4 不会出现两份 `sessions.py` / `orchestrator.py` / `server.py`。
+- 更新 `tests/webui` 的 import 路径，按 §5.5 迁移；把 6 个依赖 `webui.board.BoardStore` 的夹具改成 `host_create_app(turns, ...)`，并在领域 App 侧补一条带 `BoardService` 的端到端测试。
+- 验证：`tests/host` 全绿；`tests/webui` 的 board/executor 测试随领域 App 迁移；`uv run webui` 仍可用（走 shim）。
 
 ### Phase 2：移出 board/executor/frontend
 
 - 新建 `sunagent-console`（或直接迁入 `sunagent-browser`）。
-- 迁入 `board.py`、`board_model.py`、`executor.py`、`frontend/`、`run.sh`、`model.json`。
+- 迁入 `board.py`、`board_model.py`、`executor.py`、`frontend/`、`run.sh`、`model.json.example`。
 - 领域 App 的 `app.py` 组合 host + board + 前端。
-- 更新 `pyproject.toml`（§7.1）。
-- 更新 `tests/test_packaging.py`：删掉 `test_the_webui_package_is_packaged`，加「runtime wheel 不含 `webui/`」。
+- `webui/` 薄包装改为 re-export `sunagent_host` + `sunagent_console`；`pyproject.toml` 仍保留 `webui` 包（shim），**不在此阶段移出 `packages`**。
 - 验证：`sunagent-browser` 能启动；`uv run sunagent-host` 能启动；全量测试通过。
 
 ### Phase 3：模板仓库 + browser 重构
@@ -515,7 +551,9 @@ sunagent-plugin-template/
 
 ### Phase 5：清理
 
-- `sunagent` 仓库删除 `webui/`。
+- `sunagent` 仓库删除 `webui/` 薄包装。
+- 此时才更新 `pyproject.toml`（§7.1）：`packages` 去掉 `webui`，`[project.scripts]` 去掉 `webui`。
+- 更新 `tests/test_packaging.py`：删掉 `test_the_webui_package_is_packaged`，加「runtime wheel 不含 `webui/`」。
 - 更新 `README.md`、`docs/webui.md`、`docs/webui-frontend.md`、`run.sh`、`sunagent-browser` 依赖。
 - 验证：全量测试 + 打包测试。
 
@@ -534,7 +572,7 @@ uv run pytest tests/test_import_graph.py -q
 uv run pytest tests/test_packaging.py -q
 
 # host 启动
-uv run sunagent-host --port 0 --no-frontend
+uv run sunagent-host --port 0          # 可选 --token <token>
 
 # 领域 App（以 browser 为例）
 cd ../sunagent-browser && ./run.sh start
@@ -545,10 +583,10 @@ cd ../sunagent-browser && ./run.sh start
 - 聊天：发消息、流式、reasoning、工具块、停止、错误、SSE 重连、刷新回放。
 - 会话：新建、重命名、删除、pin、branch、模型/harness 切换。
 - 看板（领域 App）：加载、筛选、拖拽、新建/编辑/删除、评论、暂停/恢复。
-- 文件（领域 App）：树、预览、仓库、变更、diff。
+- 文件（host 后端 `/api/workspace/*` + 领域 App 页面）：树、预览、仓库、变更、diff。
 - 观测：筛选、排序、分页、详情、时间线。
 - 路由：直接访问、刷新、前进/后退、404、深链。
-- 鉴权：Basic Auth 下页面/API/SSE 都要求认证。
+- 鉴权：Basic Auth（浏览器）/ Bearer（native）下页面/API/SSE 都要求认证。
 - 重启：`/api/system/restart` 仍工作（领域 App）。
 
 ## 11. 风险与缓解
@@ -560,7 +598,9 @@ cd ../sunagent-browser && ./run.sh start
 | 过度拆分 | 只有一个 UI 时 host 包是额外开销 | Phase 1 由「2+ 领域」证明合理；前端拆分延后到第二个 Web UI |
 | board 与 turn 耦合 | host 抽不干净 | 先抽 `TurnService`，board 只依赖它 |
 | native 构建复杂 | Tauri/Electron/Qt 选型拖慢 | 先做 host API + 薄壳，UI 技术后定 |
-| auth/transport 假设 | native 不需要 Basic Auth | auth 做成可选 middleware；支持 localhost/token |
+| auth/transport 假设 | native 不需要 Basic Auth | auth 做成策略（None/Basic/Bearer）；支持 localhost/token |
+| native 跨域 | Tauri/Electron 的 origin 与 host 不同，fetch/SSE 被 CORS 拦 | `create_app(cors_origins=...)`；native 用 Bearer token 而非 Basic |
+| 多领域 origin 冲突 | 观测页无法按领域 App 区分 | Phase 0 扩展 `ORIGINS`，领域 App 设置 `default_origin` |
 | 静态托管假设 | native 不需要 FastAPI 托管前端 | 静态托管做成领域 App 的 feature，host 不假设 |
 | 模板分叉 | 复制后各自漂移 | 模板只放脚手架；共享逻辑走 `sunagent[host]` 依赖 |
 
@@ -585,11 +625,16 @@ cd ../sunagent-browser && ./run.sh start
 | 7 | 模板 | `sunagent-plugin-template` 脚手架 | 新领域 agent 复制起步；host 走依赖 |
 | 8 | 第一个实现 | `sunagent-browser` | 已有插件，验证成本低 |
 | 9 | 契约 | `CONTRACT_VERSION` + 契约测试 | 领域 App 可独立演进、可检测不兼容 |
+| 10 | 会话删除 | `on_session_deleting` / `on_session_deleted` 钩子 | host 不 import board，删除时由领域 App 解绑 |
+| 11 | `/api/health` | host 只返回 `{ok, sessions}`；领域 App 用 `health_contributor` 追加 | 避免 host 感知看板 |
+| 12 | `AgentRunner` | 随 `TurnService` 迁入 `sunagent_host/runner.py` | `/api/config` 与校验共用 |
+| 13 | 鉴权 | 策略对象（None/Basic/Bearer）+ `cors_origins` | 浏览器与 native 需求不同 |
+| 14 | 迁移期 | Phase 1 起 `webui/` 变薄包装，Phase 5 才移出 `packages` | 避免双份代码与打包不一致 |
 
 ## 13. 待确认
 
 1. **native 技术**：Tauri（Rust + webview，可复用前端）/ Electron / PySide-Qt（不复用前端）？
-2. **第一个领域 App**：browser desktop 还是 quoting（PCB 报价）？建议先 quoting（Web 工作台，验证成本低），再 browser desktop（验证 native + sidecar）。
+2. **第一个领域 App**：browser desktop 还是 quoting（PCB 报价）？建议先 `sunagent-browser`（已成型，`run.sh` 已接 `uv run webui`，验证 Phase 2/3 成本最低），再做 quoting（Web 工作台）。
 3. **native 传输**：localhost HTTP+SSE，还是 Unix socket / stdio JSON-RPC？
 4. **是否保留 `uv run webui` 兼容 shim**？
 5. **board 的最终归属**：只属于参考 `sunagent-console`，还是做成可复用的 feature 包？
