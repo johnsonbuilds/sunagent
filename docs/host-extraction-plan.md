@@ -1,8 +1,8 @@
 # SunAgent Host 拆分实现方案
 
-> 状态：方案待评审（2026-12-09）
+> 状态：已完成（2026-12-10）；Phase 0 / 1 / 2 / 3 / 5 已实施并发布，Phase 4（quoting）按计划暂不执行。
 > 范围：`sunagent` 仓库的 `webui/` 拆分；`sunagent-browser` 与未来领域 agent 的接入方式。
-> 本文只描述目标结构与迁移步骤，不包含代码改动。
+> 本文描述目标结构、迁移步骤与实施状态。
 
 ## 需求背景
 
@@ -49,6 +49,23 @@ Agent Runtime（不变）   src/agent_runtime/  loop · context · tools · exec
 - **host 不属于 `agent_runtime`**：它是 runtime 之上的组合层，放在 `src/sunagent_host/`，与 `src/agent_runtime/` 平级。
 - **一个 wheel + 可选 extra**：`pip install sunagent` 只有引擎；`pip install sunagent[host]` 才装 FastAPI/uvicorn。
 - **前端不进 runtime**：`webui/frontend/` 迁到领域 agent；`sunagent-plugin-template` 作为新领域 agent 的脚手架，`sunagent-browser` 是第一个实现。
+
+## 实施状态
+
+| 阶段 | 内容 | 状态 | 落地位置 |
+|---|---|---|---|
+| Phase 0 | 冻结契约、`docs/host-contract.md`、契约与依赖方向测试 | ✅ 已完成 | `sunagent` `addbc03` |
+| Phase 1 | 抽出 `src/sunagent_host/`，拆分 `runner` / `turns` / `http` | ✅ 已完成 | `sunagent` `addbc03` |
+| Phase 2 | board/executor/frontend 迁出，删除 `webui/`，更新打包 | ✅ 已完成 | `sunagent` `addbc03` |
+| Phase 3 | 新建 `sunagent-plugin-template`，重构 `sunagent-browser` | ✅ 已完成 | `sunagent-plugin-template` `978d1ed`、`0837290`；`sunagent-browser` `547194b` |
+| Phase 4 | 第二个领域 App（quoting / PCB 报价） | ⏸ 暂不执行 | — |
+| Phase 5 | 文档与下游收尾 | ✅ 已完成 | `sunagent` `addbc03`；`sunagent-browser` `547194b` |
+
+当前结果：
+
+- `sunagent` 只包含 `agent_runtime` + `sunagent_host`，`webui/` 已删除，wheel 不再打包产品 UI。
+- `sunagent-browser` 组合 host + board + 领域路由 + Next.js console，`sunagent-browser-console` 与 `./run.sh start` 可用。
+- `sunagent-plugin-template` 已是可直接运行的领域 App 样例：`./run.sh start` 会构建并托管当前完整 console UI，复制后只需替换 tool / harness / skill、领域路由和前端页面。
 
 ## 1. 目标与非目标
 
@@ -239,6 +256,8 @@ agent_runtime  ──✗ 不 import──▶  sunagent_host
 - `tests/host/test_contract.py` 断言 frame 词汇、session 记录字段、`/api/version` 的 `contract` 值。
 
 ## 5. 文件级拆分清单
+
+> 状态：本节的 host 迁入（§5.1）、领域 App 迁出（§5.2）、runtime 保留项（§5.3）和测试迁移（§5.5）均已完成。
 
 ### 5.1 迁入 `src/sunagent_host/`
 
@@ -448,11 +467,11 @@ sunagent-host = "sunagent_host.__main__:main"
 packages = ["src/agent_runtime", "src/sunagent_host"]
 ```
 
-删除（Phase 2 执行；Phase 1 保留 `webui` shim）：
+删除（Phase 2 已完成）：
 
-- `packages` 里的 `webui`
-- `[project.scripts]` 里的 `webui`
-- `[tool.hatch.build]` 里 `webui/frontend` 的 exclude（前端已不在本仓库）
+- [x] `packages` 里的 `webui`
+- [x] `[project.scripts]` 里的 `webui`
+- [x] `[tool.hatch.build]` 里 `webui/frontend` 的 exclude（前端已不在本仓库）
 
 保留：
 
@@ -476,16 +495,25 @@ packages = ["src/agent_runtime", "src/sunagent_host"]
 
 ### 8.1 `sunagent-plugin-template` 结构
 
+> 状态：✅ 已完成。模板已包含完整 console UI 与 sample board，`./run.sh start` 可直接使用。
+
 ```
 sunagent-plugin-template/
   pyproject.toml            # 依赖 sunagent[host] + 插件 entry point
-  src/<plugin>/
-    plugin.py               # tools / harness_dirs / skills_dirs
-    harnesses/
-    skills/
-  app.py                    # composition root：create_app(host_service, routers=[domain_router])
-  frontend/                 # 领域 UI（web 或 native shell）
-  run.sh                    # 启动自己的 app，不是 runtime 的 webui
+  src/sunagent_plugin_template/
+    plugin.py               # tools / harness_dirs / skills_dirs（通用示例）
+    app.py                  # composition root：host + domain router + board + frontend
+    harnesses/              # template-v1 示例 harness
+    skills/                 # example 示例 skill
+    board.py                # sample：看板存储
+    board_model.py          # sample：看板模型
+    board_service.py        # sample：看板工作流
+    executor.py             # sample：串行任务执行器
+    console/
+      frontend.py           # 托管 frontend/out
+      routers.py            # sample：/api/board*、/api/system/restart
+  frontend/                 # 当前完整 console UI（Next.js 静态导出）
+  run.sh                    # uv sync + 构建前端 + 启动自己的 app
   tests/
   README.md                 # 复制后要改哪些地方
 ```
@@ -499,6 +527,8 @@ sunagent-plugin-template/
 
 ### 8.2 `sunagent-browser` 重构
 
+> 状态：✅ 已完成（`sunagent-browser` `547194b`）。
+
 - 领域：网页操作、渠道推广、寻客；领域路由按需（浏览器会话、线索/推广记录）。
 - 依赖从 `sunagent` 改为 `sunagent[host]`。
 - 新增 `app.py`：组合 host + browser 领域路由 + 自己的前端。
@@ -510,6 +540,8 @@ sunagent-plugin-template/
 
 ### 8.3 quoting agent 预留（PCB 企业报价）
 
+> 状态：⏸ 未执行，Phase 4 暂不启动。
+
 - 依赖 `sunagent[host]`。
 - 领域插件：报价规则、文档入库（向量库）、RAG 检索、邮件收发等工具 + 存储（`state/plugins/quoting/` 或 `workspace/`）。
 - 领域路由：`/api/kb/*`（文档维护/入库）、`/api/quote/*`（询价 → 报价 → 审批 → 回复）。
@@ -518,52 +550,53 @@ sunagent-plugin-template/
 
 ## 9. 迁移阶段
 
-每一步都可独立发布、独立验证。Phase 4（quoting）暂不执行，当前迁移到 Phase 3 + Phase 5 为止。
+每一步都可独立发布、独立验证。Phase 0 / 1 / 2 / 3 / 5 已完成；Phase 4（quoting）按计划暂不执行。
 
 ### Phase 0：冻结契约（不改行为）
 
-- 新增 `src/sunagent_host/contract.py`（`CONTRACT_VERSION`、frame 常量、session 记录说明）。
-- 新增 `docs/host-contract.md`（API + frame + session 记录）。
-- 新增 `tests/host/test_contract.py`。
-- 在 `tests/test_import_graph.py` 加 host/runtime 依赖方向测试。
-- **不改 `agent_runtime.run_records.ORIGINS`**；origin 的开放过滤放到 Phase 1 的 `sunagent_host/observation.py`（见 §4.3）。
-- 验证：现有测试全绿。
+- [x] 新增 `src/sunagent_host/contract.py`（`CONTRACT_VERSION`、frame 常量、session 记录说明）。
+- [x] 新增 `docs/host-contract.md`（API + frame + session 记录）。
+- [x] 新增 `tests/host/test_contract.py`。
+- [x] 在 `tests/test_import_graph.py` 加 host/runtime 依赖方向测试。
+- [x] **不改 `agent_runtime.run_records.ORIGINS`**；origin 的开放过滤放到 Phase 1 的 `sunagent_host/observation.py`（见 §4.3）。
+- [x] 验证：现有测试全绿。
 
 ### Phase 1：抽出 `src/sunagent_host/`（host 核心）
 
-- 新建 `src/sunagent_host/`，迁入 `sessions.py`、`runner.py`、`turns.py`、`turn_context.py`、`observation.py`、`trace_spans.py`、`inspect/*`、`http/auth.py`。
-- 拆 `orchestrator.py` 为 `runner.py` + `turns.py`（host）+ `board_service.py`（领域 App）。
-- 拆 `server.py` 为 `http/app.py` + `http/api/*`。
-- **立即把 `webui/` 改为薄包装**：`webui/sessions.py`、`webui/orchestrator.py`、`webui/server.py` 只 re-export `sunagent_host` 的公开符号，删除重复实现；`webui/board.py` / `executor.py` 暂时留在 `webui/`，由 `board_service.py` 使用。这样 Phase 1–2 不会出现两份 `sessions.py` / `orchestrator.py` / `server.py`。
-- 更新 `tests/webui` 的 import 路径，按 §5.5 迁移；把 6 个依赖 `webui.board.BoardStore` 的夹具改成 `host_create_app(turns, ...)`，并在领域 App 侧补一条带 `BoardService` 的端到端测试。
-- 验证：`tests/host` 全绿；`tests/webui` 的 board/executor 测试随领域 App 迁移；`uv run webui` 仍可用（走 shim）。
+- [x] 新建 `src/sunagent_host/`，迁入 `sessions.py`、`runner.py`、`turns.py`、`turn_context.py`、`observation.py`、`trace_spans.py`、`inspect/*`、`http/auth.py`。
+- [x] 拆 `orchestrator.py` 为 `runner.py` + `turns.py`（host）+ `board_service.py`（领域 App）。
+- [x] 拆 `server.py` 为 `http/app.py` + `http/api/*`。
+- [x] 立即把 `webui/` 改为薄包装（Phase 2 已直接删除）。
+- [x] 更新 `tests/webui` 的 import 路径，按 §5.5 迁移；把依赖 `webui.board.BoardStore` 的夹具改成 `host_create_app(turns, ...)`，并在领域 App 侧补带 `BoardService` 的端到端测试。
+- [x] 验证：`tests/host` 全绿；board/executor 测试随领域 App 迁移。
 
 ### Phase 2：移出 board/executor/frontend，并删除 `webui/`
 
-- 直接迁入 `sunagent-browser`。
-- 迁入 `board.py`、`board_model.py`、`executor.py`、`frontend/`、`run.sh`、`model.json.example`。
-- 领域 App 的 `app.py` 组合 host + board + 前端；下游 `run.sh` 切到自己的 `app.py`。
-- **直接删除 `webui/`**（合并原 Phase 5 的清理）：`sunagent` 是上游，不能反向依赖下游领域 App（`sunagent-browser`）；`webui/` 若 re-export 下游代码，只装 `sunagent` 的环境执行 `uv run webui` 会 ImportError。
-- 同步更新 `pyproject.toml`（§7.1）：`packages` 去掉 `webui`，`[project.scripts]` 去掉 `webui`；更新 `tests/test_packaging.py`。
-- 验证：`sunagent-browser` 能启动；`uv run sunagent-host` 能启动；全量测试通过；`uv run webui` 不再存在（下游用自己的入口）。
+- [x] 直接迁入 `sunagent-browser`。
+- [x] 迁入 `board.py`、`board_model.py`、`executor.py`、`frontend/`、`run.sh`、`model.json.example`。
+- [x] 领域 App 的 `app.py` 组合 host + board + 前端；下游 `run.sh` 切到自己的 `app.py`。
+- [x] 直接删除 `webui/`。
+- [x] 同步更新 `pyproject.toml`（§7.1）：`packages` 去掉 `webui`，`[project.scripts]` 去掉 `webui`；更新 `tests/test_packaging.py`。
+- [x] 验证：`sunagent-browser` 能启动；`uv run sunagent-host` 能启动；全量测试通过；`uv run webui` 不再存在。
 
 ### Phase 3：模板仓库 + browser 重构
 
-- 新建 `sunagent-plugin-template`。
-- 把 `sunagent-browser` 按模板形状重构。
-- 验证：browser agent 用自己的 `run.sh` 启动，host 作为依赖。
+- [x] 新建 `sunagent-plugin-template`。
+- [x] 把 `sunagent-browser` 按模板形状重构。
+- [x] 验证：browser agent 用自己的 `run.sh` 启动，host 作为依赖。
+- [x] 模板补齐完整 console UI 与 sample board，`./run.sh start` 可直接启动 webui。
 
 ### Phase 4：第二个领域 App（quoting）—— 暂不执行
 
-- 本阶段不在当前迁移范围内；等真正开始做 quoting agent 时再启动。
-- 届时用 PCB 报价 agent 验证 host 契约和模板。
-- 验证：报价工作台独立工作（文档入库、RAG 检索、询价 → 报价 → 审批 → 回复），不改 runtime/host。
+- [ ] 本阶段不在当前迁移范围内；等真正开始做 quoting agent 时再启动。
+- [ ] 届时用 PCB 报价 agent 验证 host 契约和模板。
+- [ ] 验证：报价工作台独立工作（文档入库、RAG 检索、询价 → 报价 → 审批 → 回复），不改 runtime/host。
 
 ### Phase 5：文档与下游收尾
 
-- `webui/` 已在 Phase 2 删除；本阶段只做文档与下游收尾。
-- 更新 `README.md`、`docs/webui.md`、`docs/webui-frontend.md`、`run.sh`、`sunagent-browser` 依赖。
-- 验证：全量测试 + 打包测试。
+- [x] `webui/` 已在 Phase 2 删除；本阶段只做文档与下游收尾。
+- [x] 更新 `README.md`、`docs/webui.md`、`docs/webui-frontend.md`、`run.sh`、`sunagent-browser` 依赖。
+- [x] 验证：全量测试 + 打包测试。
 
 ## 10. 验证清单
 
@@ -596,6 +629,12 @@ cd ../sunagent-browser && ./run.sh start
 - 路由：直接访问、刷新、前进/后退、404、深链。
 - 鉴权：Basic Auth（浏览器）/ Bearer（native）下页面/API/SSE 都要求认证。
 - 重启：`/api/system/restart` 仍工作（领域 App）。
+
+最近一次验证（2026-12-10）：
+
+- `sunagent`：1040 passed / 2 skipped。
+- `sunagent-browser`：196 passed / 6 skipped；前端 `typecheck` + `build` 通过。
+- `sunagent-plugin-template`：92 passed / 8 subtests；前端 `typecheck` + `build` 通过；`./run.sh start` 后 `/`、`/api/board`、`/api/health` 均正常。
 
 ## 11. 风险与缓解
 
@@ -641,9 +680,9 @@ cd ../sunagent-browser && ./run.sh start
 
 ## 13. 待确认
 
-1. **native 技术**：Tauri（Rust + webview，可复用前端）/ Electron / PySide-Qt（不复用前端）？
-2. **第一个领域 App**：browser desktop 还是 quoting（PCB 报价）？建议先 `sunagent-browser`（已成型，`run.sh` 已接 `uv run webui`，验证 Phase 2/3 成本最低），再做 quoting（Web 工作台）。
-3. **native 传输**：localhost HTTP+SSE，还是 Unix socket / stdio JSON-RPC？
-4. **Phase 2 删除 `webui/` 后，是否永久保留 `uv run webui` 兼容入口**（由下游领域 App（如 `sunagent-browser`）提供，而不是 `sunagent` 反向依赖）？
-5. **board 的最终归属**：只属于 `sunagent-browser`，还是做成可复用的 feature 包？
-6. **前端是否拆 `ui-core`**：等第二个 Web UI 出现再拆，还是现在就拆？
+1. **native 技术**：Tauri（Rust + webview，可复用前端）/ Electron / PySide-Qt（不复用前端）？—— 未决，尚未开始 native 壳。
+2. **第一个领域 App**：browser desktop 还是 quoting（PCB 报价）？—— ✅ 已确定并完成：`sunagent-browser` 作为第一个实现。
+3. **native 传输**：localhost HTTP+SSE，还是 Unix socket / stdio JSON-RPC？—— 未决，尚未开始 native 壳。
+4. **Phase 2 删除 `webui/` 后，是否永久保留 `uv run webui` 兼容入口**？—— ✅ 已确定：不保留；`webui/` 已删除，下游领域 App 使用自己的入口。
+5. **board 的最终归属**：只属于 `sunagent-browser`，还是做成可复用的 feature 包？—— ✅ 已确定：作为领域 App 的 sample 工作流（`sunagent-browser` 与模板各自持有），不做共享 feature 包。
+6. **前端是否拆 `ui-core`**：等第二个 Web UI 出现再拆，还是现在就拆？—— ⏸ 延后：等第二个 Web UI 出现再评估。
