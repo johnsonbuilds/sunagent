@@ -132,7 +132,7 @@ sessions = SessionStore(default_origin="browser")
 returns:
 
 ```json
-{"contract": 1, "runtime": "3.6.3"}
+{"contract": 1, "runtime": "3.6.4"}
 ```
 
 A breaking change to a command, a frame, or the session record bumps
