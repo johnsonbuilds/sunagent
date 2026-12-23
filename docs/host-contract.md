@@ -57,7 +57,7 @@ Host routes are the stable surface every domain app gets:
 | `GET` | `/api/sessions/{id}` | one session with transcript and selection |
 | `PATCH` | `/api/sessions/{id}` | rename / pin / model / harness |
 | `DELETE` | `/api/sessions/{id}` | delete; fires `on_session_deleting` then `on_session_deleted` |
-| `POST` | `/api/sessions/{id}/messages` | send a message, start a turn |
+| `POST` | `/api/sessions/{id}/messages` | send a message, start a turn; `replace: true` cancels and joins a running turn first |
 | `POST` | `/api/sessions/{id}/cancel` | cancel the running turn |
 | `POST` | `/api/sessions/{id}/branch` | copy up to one answer into a new session |
 | `GET` | `/api/sessions/{id}/events` | SSE frames (`Last-Event-ID` resumes) |

@@ -26,6 +26,8 @@ _KEEPALIVE_SECONDS = 15.0
 
 class MessageRequest(BaseModel):
     message: str = Field(default="", max_length=100_000)
+    # Replace a running turn: cancel and join it before starting this one.
+    replace: bool = False
 
 
 class PatchSessionRequest(BaseModel):
@@ -170,7 +172,11 @@ def create_router(turns: TurnService) -> APIRouter:
         if not message:
             raise HTTPException(status_code=400, detail="message is empty")
         if session.busy:
-            raise HTTPException(status_code=409, detail="session is busy")
+            if not payload.replace:
+                raise HTTPException(status_code=409, detail="session is busy")
+            await turns.cancel_session_turn(session, quiet=True)
+            if session.busy:
+                raise HTTPException(status_code=409, detail="session is busy")
 
         try:
             run_id = turns.start_chat_turn(session, message)

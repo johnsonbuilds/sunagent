@@ -115,6 +115,9 @@ class Session:
     origin: str = "webui"
     # Pinned conversations sort above the rest in the sidebar.
     pinned: bool = False
+    # A replacement cancels the old turn behind the scenes; suppressing its
+    # cancelled frame keeps clients from flashing an error between turns.
+    suppress_cancel_notice: bool = False
 
     @property
     def is_empty(self) -> bool:

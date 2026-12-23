@@ -137,8 +137,9 @@ async def _execute_turn(session: Session, message: str,
             runtime=snapshot.runtime,
             summarizer_factory=snapshot.summarizer_factory)
     except asyncio.CancelledError:
-        session.bus.publish({"type": "run.error", "stage": "cancelled",
-                             "error": "run cancelled"})
+        if not session.suppress_cancel_notice:
+            session.bus.publish({"type": "run.error", "stage": "cancelled",
+                                 "error": "run cancelled"})
         raise
     except Exception as exc:
         logger.exception("host.run.failed session=%s", session.id)
@@ -363,8 +364,16 @@ class TurnService:
         task.add_done_callback(lambda _: self._fire_turn_finished())
         return run_id
 
-    async def cancel_session_turn(self, session: Session) -> None:
-        await _cancel_session_turn(session)
+    async def cancel_session_turn(self, session: Session, *,
+                                  quiet: bool = False) -> None:
+        if not quiet:
+            await _cancel_session_turn(session)
+            return
+        session.suppress_cancel_notice = True
+        try:
+            await _cancel_session_turn(session)
+        finally:
+            session.suppress_cancel_notice = False
 
     # -- lifecycle --------------------------------------------------------
 
